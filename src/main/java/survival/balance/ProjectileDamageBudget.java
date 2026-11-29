@@ -103,7 +103,8 @@ public final class ProjectileDamageBudget {
             + container.getReduction(DamageContainer.Reduction.MOB_EFFECTS)
             + container.getReduction(DamageContainer.Reduction.INNATE_RESISTANCE);
         if (acceptedRaw <= 0 || !Double.isFinite(acceptedRaw)) return;
-        double acceptedHard = pending.hardRaw()*Math.min(1,acceptedRaw/pending.localRaw());
+        double acceptedHard = Math.min(pending.hardRaw(), BossDamageBalance.toHard(pending.source(),
+            pending.victim().level().getDifficulty(), Math.min(acceptedRaw,pending.localRaw())));
         double cost = BossDamageBalance.referenceHearts(acceptedHard,
             pending.source().is(DamageTypeTags.BYPASSES_ARMOR),pending.source().is(DamageTypeTags.BYPASSES_ENCHANTMENTS),false,20,8);
         AWAITING_POST.get().addLast(new Accepted(pending,cost,event.getEntity().level().getGameTime()));

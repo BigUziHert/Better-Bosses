@@ -149,9 +149,12 @@ final class BossBarCases {
 
     private static void leviathanPhaseOne(String id,LivingEntity boss,ServerBossEvent bar)throws Exception {
         call(boss,"setMeltDown",new Class<?>[]{boolean.class},false);
-        for(float fraction:new float[]{1f,.75f,.5f}){
+        for(float fraction:new float[]{1f,.75f,.501f,.5f,.499f,.1f}){
             boss.setHealth(boss.getMaxHealth()*fraction);update(id,boss);
-            eq(id,"phase_one_segmented_bar_"+fraction,2d*fraction-1d,bar.getProgress());
+            float expected=Math.max(0f,2f*fraction-1f);
+            eq(id,"phase_one_segmented_bar_"+fraction,expected,bar.getProgress());
+            // The general suite tolerance is wider than the boundary samples.
+            eq(id,"phase_one_exact_boundary_"+fraction,1,Math.abs(bar.getProgress()-expected)<0.00001f?1:0);
         }
         call(boss,"setMeltDown",new Class<?>[]{boolean.class},true);
     }

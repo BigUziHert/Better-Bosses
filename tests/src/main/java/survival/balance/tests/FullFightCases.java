@@ -7,9 +7,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -94,12 +92,31 @@ public final class FullFightCases {
     private record CrystalSetup(Vec3 position,boolean showBottom,boolean invulnerable){}
     private static List<CrystalSetup> initialCrystals;
 
+    static boolean busy() { return current!=null || !QUEUE.isEmpty(); }
+
+    private static void stopping(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
+        stop(event.getServer());
+    }
+    static void stop(net.minecraft.server.MinecraftServer server) {
+        if (source==null || source.getServer()!=server) return;
+        QUEUE.clear();
+        try {
+            finish("interrupted", "Server stopped before the encounter completed");
+        } finally {
+            current=null;
+            awaitingRespawn=null;
+            initialCrystals=null;
+            source=null;
+        }
+    }
+
     public static void install(){
         if(installed)return;installed=true;
+        NeoForge.EVENT_BUS.addListener(FullFightCases::stopping);
         NeoForge.EVENT_BUS.addListener(FullFightCases::pre);
         NeoForge.EVENT_BUS.addListener(FullFightCases::post);
         NeoForge.EVENT_BUS.addListener(FullFightCases::damage);
-        NeoForge.EVENT_BUS.addListener(FullFightCases::joined);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST,FullFightCases::joined);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST,true,FullFightCases::death);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST,true,FullFightCases::heal);
     }
@@ -111,7 +128,7 @@ public final class FullFightCases {
         return startQueue(sender,boss,gear,maxTicks,playerName);
     }
     private static int startQueue(CommandSourceStack sender,String boss,String gear,int maxTicks,String playerName){
-        guard();if(current!=null||!QUEUE.isEmpty())throw new IllegalStateException("A fight queue is already running; cancel it first");
+        guard();FightLifecycle.requireIdle();
         if(maxTicks<200||maxTicks>24000)throw new IllegalArgumentException("Fight duration must be 200..24000 ticks");
         List<String> ids=boss.equals("all")?BOSSES:List.of(boss);
         for(String id:ids)if(!BOSSES.contains(id))throw new IllegalArgumentException("Unknown managed boss: "+id);
@@ -137,15 +154,19 @@ public final class FullFightCases {
         case "netherite","netherite_p4" -> "netherite_p4";
         default -> throw new IllegalArgumentException("Gear must be diamond, netherite_p4, or both");};}
 
-    private static void pre(ServerTickEvent.Pre event){
-        if(source==null||event.getServer()!=source.getServer())return;
+    private static void pre(ServerTickEvent.Pre event){advance(event.getServer());}
+    static void advance(net.minecraft.server.MinecraftServer server){
+        if(source==null||server!=source.getServer())return;
         try {
             if(current==null&&!QUEUE.isEmpty()){
                 Request next=QUEUE.peekFirst();
                 ServerPlayer client=next.playerName==null?null:source.getServer().getPlayerList().getPlayerByName(next.playerName);
                 if(next.playerName==null||client!=null&&client.isAlive()&&client!=awaitingRespawn){awaitingRespawn=null;current=new Encounter(QUEUE.removeFirst(),++serial);}
             }
-            if(current!=null)current.beforeTick();
+            if(current!=null){
+                if(current.evidence.error()!=null)finish("evidence_error",current.evidence.error());
+                else current.beforeTick();
+            }
         }catch(Throwable error){if(current!=null){current.emit("controller_error",Map.of("error",error.toString()));finish("controller_error",error.toString());}else{QUEUE.clear();error.printStackTrace();}}
     }
     private static void post(ServerTickEvent.Post event){
@@ -165,7 +186,11 @@ public final class FullFightCases {
     }
     private static void joined(EntityJoinLevelEvent event){
         Encounter fight=current;
-        if(fight!=null&&fight.running&&event.getLevel()==fight.level&&!(event.getEntity() instanceof ServerPlayer)&&fight.arena.contains(event.getEntity().position()))fight.spawned.add(event.getEntity().getUUID());
+        if(fight==null||!fight.spawnStarted||event.getLevel()!=fight.level)return;
+        Entity entity=event.getEntity();
+        FightLifecycle.tagOwnedSpawn(entity,fight.player);
+        if(fight.running && !(entity instanceof ServerPlayer) && fight.arena.contains(entity.position()))
+            fight.spawned.add(entity.getUUID());
     }
     private static void death(LivingDeathEvent event){
         Encounter fight=current;if(fight==null||!fight.running)return;
@@ -183,20 +208,43 @@ public final class FullFightCases {
     }
     private static void finish(String outcome,String reason){
         Encounter fight=current;if(fight==null)return;
-        Map<String,Object> summary=fight.snapshot("finished");summary.put("outcome",outcome);summary.put("reason",reason);
+        Map<String,Object> summary;
+        try {
+            summary=fight.snapshot("finished");
+        } catch(RuntimeException failure) {
+            fight.evidence.failed(fight.log,failure);
+            summary=new LinkedHashMap<>(Map.of("record","finished","boss",fight.request.boss,"gear",fight.request.gear,"tick",fight.ticks));
+        }
+        summary.put("outcome",outcome);summary.put("reason",reason);
         summary.put("damageTaken",fight.damageTaken);summary.put("damageDealt",fight.damageDealt);
         summary.put("hitsTaken",fight.hitsTaken);summary.put("hitsDealt",fight.hitsDealt);
-        summary.put("deathOrDowningObserved",fight.lethalSeen||fight.player!=null&&!fight.player.isAlive());
+        summary.put("deathOrDowningObserved",fight.lethalSeen||fight.player!=null&&fight.player.getHealth()<=0);
         summary.put("scope",fight.clientMode?"Real Minecraft client connection with automated client controls; continuous native server AI. No human-play or all-move coverage claim.":"Automated input controller and simulated connection; continuous native server AI, not human play. No guaranteed wins or all-move coverage.");
         if(fight.clientMode&&outcome.startsWith("lost"))awaitingRespawn=fight.player;
-        FINISHED.add(summary);fight.emit("finished",summary);fight.cleanup();current=null;
-        try{Files.createDirectories(output);Files.writeString(output.resolve("summary.json"),new GsonBuilder().setPrettyPrinting().create().toJson(FINISHED));}
-        catch(Exception error){throw new RuntimeException(error);}
+        fight.emit("finished",summary);
+        if(fight.evidence.error()!=null){
+            QUEUE.clear();
+            summary.put("outcome","evidence_error");
+            summary.put("reason",fight.evidence.error());
+        }
+        // Detach before entity removal so cleanup cannot emit more combat events.
+        current=null;
+        fight.cleanup();
+        FINISHED.add(summary);
+        fight.evidence.writeReport(output.resolve("summary.json"),new GsonBuilder().setPrettyPrinting().create().toJson(FINISHED));
+        if(fight.evidence.error()!=null){
+            QUEUE.clear();
+            summary.put("outcome","evidence_error");
+            summary.put("reason",fight.evidence.error());
+        }
         System.out.println("BBFIGHT_FINISHED "+JSON.toJson(summary));
-        if(source!=null)source.sendSuccess(()->Component.literal("BBFIGHT_FINISHED "+fight.request.boss+" "+fight.request.gear+" "+outcome+" ticks="+fight.ticks+" remaining="+QUEUE.size()),true);
+        String terminalOutcome=String.valueOf(summary.get("outcome"));
+        if(source!=null)source.sendSuccess(()->Component.literal("BBFIGHT_FINISHED "+fight.request.boss+" "+fight.request.gear+" "+terminalOutcome+" ticks="+fight.ticks+" remaining="+QUEUE.size()),true);
     }
 
     private static final class Encounter {
+        final FightEvidence evidence=new FightEvidence();
+        boolean spawnStarted;
         final Request request;final ServerLevel level;final Path log;final int cx,cz,floor;
         final List<LivingEntity> bosses=new ArrayList<>();final Set<UUID> existing=new HashSet<>(),deadBosses=new HashSet<>(),spawned=new HashSet<>();
         final List<Long> forced=new ArrayList<>(),chunksToLoad=new ArrayList<>();final List<String> setupNotes=new ArrayList<>();
@@ -226,10 +274,17 @@ public final class FullFightCases {
             if(clientMode)setupNotes.add("Real-client fights retain the requested overall tick limit; no early no-HP-damage cutoff, because shield counters, native summons, crystals and other protected-phase progress need not damage a managed boss.");
             emit("preparing",Map.of());
         }
+        boolean finishIfPlayerGone() {
+            boolean present=!clientMode || source.getServer().getPlayerList().getPlayer(player.getUUID())==player && !player.isRemoved();
+            String outcome=FightLifecycle.playerOutcome(lethalSeen,lethalCancelled,present,player.getHealth()>0);
+            if(outcome==null)return false;
+            finish(outcome, outcome.equals("disconnected")?"Client left the encounter":"Native lethal outcome observed");
+            return true;
+        }
         void beforeTick()throws Exception{
             if(!running){if(build())spawn();return;}
             ticks++;
-            if(lethalSeen||!player.isAlive()||player.isRemoved()){finish(lethalCancelled?"lost_downed":"lost",lethalCancelled?"A native lethal event was cancelled by a mod (downing/other death replacement)":"Player died");return;}
+            if(finishIfPlayerGone())return;
             if(clientMode)return;
             control();
             // Real clients advance this through their connection tick. Fake connections do not.
@@ -254,9 +309,14 @@ public final class FullFightCases {
             return buildCursor>=total;
         }
         void spawn()throws Exception{
+            // The arena chunks have finished loading. Old helper-tagged bosses can
+            // now be distinguished from ordinary entities placed in the test world.
+            FightLifecycle.discardTagged(level, "bbfight_entity");
             for(Entity entity:level.getAllEntities())if(arena.contains(entity.position()))existing.add(entity.getUUID());
+            spawnStarted=true;
             player=clientMode?source.getServer().getPlayerList().getPlayerByName(request.playerName):new FightPlayer(level,new GameProfile(UUID.randomUUID(),"BBFightBot"));
-            if(player==null||!player.isAlive())throw new IllegalStateException("Client disconnected or died while preparing encounter");
+            if(player==null){finish("disconnected","Client left during encounter setup");return;}
+            if(!player.isAlive()){finish("lost","Player died during encounter setup");return;}
             if(!clientMode)set(player.connection.getConnection(),"channel",new io.netty.channel.embedded.EmbeddedChannel());
             player.getInventory().clearContent();
             player.setGameMode(GameType.SURVIVAL);player.getAbilities().invulnerable=false;player.getAbilities().flying=false;player.getAbilities().mayfly=false;
@@ -299,6 +359,9 @@ public final class FullFightCases {
             setupNotes.add("Initial boss spawn/home/target supplied once. Lich shields, Snow Queen summons and all later attack phases remain at native values.");
             setupNotes.add("No potions, golden apples, extra HP, damage immunity or post-start health/cooldown resets supplied.");
             running=true;emit("started",Map.of("loadout",gearItems()));
+            var baseline=phases();
+            lastPhase=JSON.toJson(baseline);
+            emit("setup_phase_baseline",Map.of("states",baseline));
         }
         void equip()throws Exception{
             boolean netherite=request.gear.equals("netherite_p4");
@@ -428,10 +491,11 @@ public final class FullFightCases {
             return targets.stream().min(java.util.Comparator.comparingDouble(e->e.getBoundingBox().distanceToSqr(player.getEyePosition()))).orElse(null);
         }
         void afterTick(){
-            if(lethalSeen||!player.isAlive()){finish(lethalCancelled?"lost_downed":"lost","Native lethal outcome observed; no respawn or health reset");return;}
+            if(finishIfPlayerGone())return;
             if(bosses.stream().allMatch(b->b.isDeadOrDying()||deadBosses.contains(b.getUUID()))){finish("won","All encounter bosses reached native death");return;}
             if(bosses.stream().anyMatch(b->b.isRemoved()&&!b.isDeadOrDying()&&!deadBosses.contains(b.getUUID()))){finish("boss_removed","A boss disappeared without observed native death; not counted as a win");return;}
-            String phase=JSON.toJson(phases());if(!phase.equals(lastPhase)){lastPhase=phase;emit("native_phase_change",Map.of("states",phases()));}
+            var state=phases();
+            String phase=JSON.toJson(state);if(!phase.equals(lastPhase)){lastPhase=phase;emit("native_phase_change",Map.of("states",state));}
             if(ticks-lastSample>=20){lastSample=ticks;emit("sample",Map.of());}
             if(ticks>=request.ticks){finish("time_limit","Bounded continuous fight ended without a win/loss; unfinished mechanics are not counted as passed");return;}
             if(!clientMode&&ticks-lastDamageTick>=1200&&ticks>=1200){finish("stalled","60 seconds without accepted damage to player or managed bosses; controller/arena limitations remain visible");}
@@ -453,13 +517,22 @@ public final class FullFightCases {
             if(player!=null){row.put("playerHP",player.getHealth());row.put("playerMaxHP",player.getMaxHealth());row.put("food",player.getFoodData().getFoodLevel());row.put("saturation",player.getFoodData().getSaturationLevel());row.put("playerPosition",position(player));row.put("armor",player.getAttributeValue(Attributes.ARMOR));row.put("usingItem",player.getUseItem().isEmpty()?"":BuiltInRegistries.ITEM.getKey(player.getUseItem().getItem()).toString());row.put("blocking",player.isBlocking());row.put("gearRemaining",gearItems());row.put("inventory",inventoryState());row.put("playerPhysics",physicsState());}
             List<Map<String,Object>> enemies=new ArrayList<>();for(LivingEntity boss:bosses)enemies.add(Map.of("entity",id(boss),"hp",boss.getHealth(),"maxHP",boss.getMaxHealth(),"position",position(boss),"removed",boss.isRemoved()));row.put("bosses",enemies);return row;
         }
-        void emit(String kind,Map<String,?> extra){try{Files.createDirectories(log.getParent());Map<String,Object> row=snapshot(kind);row.putAll(extra);Files.writeString(log,JSON.toJson(row)+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);}catch(Exception error){throw new RuntimeException(error);}}
+        void emit(String kind,Map<String,?> extra){
+            if(evidence.error()!=null)return;
+            try {
+                Map<String,Object> row=snapshot(kind);
+                row.putAll(extra);
+                evidence.append(log,JSON.toJson(row));
+            } catch(RuntimeException failure) {
+                evidence.failed(log,failure);
+            }
+        }
         List<Map<String,Object>> inventoryState(){List<Map<String,Object>> result=new ArrayList<>();for(int i=0;i<player.getInventory().getContainerSize();i++){ItemStack stack=player.getInventory().getItem(i);if(!stack.isEmpty())result.add(Map.of("slot",i,"item",BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),"count",stack.getCount(),"damage",stack.getDamageValue(),"maxDamage",stack.getMaxDamage()));}return result;}
         Map<String,Object> physicsState(){Map<String,Object> result=new LinkedHashMap<>();Vec3 velocity=player.getDeltaMovement();result.put("velocity",List.of(velocity.x,velocity.y,velocity.z));result.put("onGround",player.onGround());result.put("noGravity",player.isNoGravity());result.put("noPhysics",player.noPhysics);result.put("gravityAttribute",player.getAttributeValue(Attributes.GRAVITY));result.put("horizontalCollision",player.horizontalCollision);result.put("verticalCollision",player.verticalCollision);result.put("passenger",player.isPassenger());result.put("vehicle",id(player.getVehicle()));result.put("pose",player.getPose().toString());result.put("blockBelow",BuiltInRegistries.BLOCK.getKey(level.getBlockState(player.blockPosition().below()).getBlock()).toString());return result;}
         void cleanup(){
             running=false;if(player!=null&&!clientMode)player.discard();
             if(dragonFight&&level.getDragonFight()!=null)try{Object uuid=field(level.getDragonFight(),"dragonUUID");if(bosses.stream().anyMatch(b->b.getUUID().equals(uuid)))set(level.getDragonFight(),"dragonKilled",true);}catch(Exception error){System.err.println("BBFIGHT cleanup dragon manager: "+error);}
-            List<Entity> discard=new ArrayList<>();for(Entity entity:level.getAllEntities())if(!(entity instanceof ServerPlayer)&&!existing.contains(entity.getUUID())&&(arena.contains(entity.position())||spawned.contains(entity.getUUID())||entity.getTags().contains("bbfight_entity")))discard.add(entity);
+            List<Entity> discard=new ArrayList<>();for(Entity entity:level.getAllEntities())if(!(entity instanceof ServerPlayer)&&spawnStarted&&!existing.contains(entity.getUUID())&&(arena.contains(entity.position())||spawned.contains(entity.getUUID())||entity.getTags().contains("bbfight_entity")))discard.add(entity);
             for(Entity entity:discard)entity.discard();
             for(long key:forced){var pos=new net.minecraft.world.level.ChunkPos(key);level.setChunkForced(pos.x,pos.z,false);}
             level.getGameRules().getRule(GameRules.RULE_NATURAL_REGENERATION).set(oldRegen,source.getServer());level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(oldSpawning,source.getServer());level.getGameRules().getRule(GameRules.RULE_MOBGRIEFING).set(oldGriefing,source.getServer());

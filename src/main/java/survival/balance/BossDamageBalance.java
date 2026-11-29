@@ -7,9 +7,11 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.damagesource.DamageSource;
@@ -39,7 +41,9 @@ public final class BossDamageBalance {
         "cataclysm:the_harbinger", "cataclysm:the_leviathan", "cataclysm:ancient_remnant",
         "cataclysm:maledictus", "cataclysm:scylla",
         "bosses_of_mass_destruction:lich", "bosses_of_mass_destruction:obsidilith",
-        "bosses_of_mass_destruction:gauntlet", "bosses_of_mass_destruction:void_blossom");
+        "bosses_of_mass_destruction:gauntlet", "bosses_of_mass_destruction:void_blossom",
+        "block_factorys_bosses:infernal_dragon", "block_factorys_bosses:underworld_knight",
+        "block_factorys_bosses:yeti", "block_factorys_bosses:sandworm", "block_factorys_bosses:kraken");
 
     private static final Map<String, Double> DEFAULTS = new LinkedHashMap<>();
     static {
@@ -66,6 +70,11 @@ public final class BossDamageBalance {
         defaults("wither", "skull",2.5, "splash",2, "spawn_explosion",7);
         defaults("ender_dragon", "head",6, "wing",2, "perched_breath",0.75, "fireball_cloud",1.25);
         defaults("warden", "melee",8, "sonic_boom",5.5);
+        defaults("rise_dragon", "claw",4.5, "bite",4, "tail",6, "fireball",3.5, "blast",5, "breath",0.75);
+        defaults("rise_knight", "melee",4, "heavy",6, "shockwave",3, "soul_blast",2, "rift",1.25, "ground_wave",2.5, "repel",0.75);
+        defaults("rise_yeti", "melee",4, "smash",6, "ice_spike",2.5, "ice_cluster",4.5, "ice_projectile",2.5, "frost",0.75);
+        defaults("rise_sandworm", "contact",4.5, "bite",6, "slam",7, "poison_spit",2.5, "sand_column",2.5);
+        defaults("rise_kraken", "tentacle",5, "cannonball",3, "crate",1.5, "blast",5, "minion",1.5, "trident",2.5);
     }
     private static void defaults(String boss, Object... pairs) {
         for (int i=0;i<pairs.length;i+=2) DEFAULTS.put(boss+"."+pairs[i], ((Number)pairs[i+1]).doubleValue());
@@ -75,7 +84,7 @@ public final class BossDamageBalance {
 
     public record Decision(String profile, float rawHardDamage, boolean changed) {}
     private record Context(String boss, String type, String direct, String animation, int state,
-                           int rage, float input, boolean armorBypass, boolean enchantBypass,
+                           int rage, float input, double fixedMultiplier, boolean armorBypass, boolean enchantBypass,
                            boolean helmet, String trace) {}
     private static final ConcurrentHashMap<String, Long> PROFILE_COUNTS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> UNCLASSIFIED = new ConcurrentHashMap<>();
@@ -87,12 +96,26 @@ public final class BossDamageBalance {
         DamageSource source=event.getSource();
         Entity direct = source.getDirectEntity();
         if (direct == null && source.is(DamageTypeTags.IS_EXPLOSION)) direct = ProjectileDamageBudget.explosionProjectile(source);
+        Entity riseActor = BossesRiseDamageContext.current();
         // Player-reflected attacks, player-owned weapons and PVP remain untouched.
-        if (ownedByPlayer(source.getEntity(),0) || ownedByPlayer(direct,0)) return;
+        if (ownedByPlayer(source.getEntity(),0) || ownedByPlayer(direct,0) || ownedByPlayer(riseActor,0)) return;
         Entity boss=findBoss(source);
         if (boss == null) boss = walkOwner(direct, 0);
+        if (boss == null) boss = walkOwner(riseActor, 0);
+        // Several Rise attacks intentionally use an entity-less magic/freeze
+        // source. The scoped actor preserves attribution without changing that
+        // source, its bypass flags, retaliation, or player-owned weapon damage.
+        if (direct == null && riseActor != null) direct = riseActor;
         String type=source.typeHolder().unwrapKey().map(k->k.location().toString()).orElse("");
         String bossId=boss==null ? exclusiveBossType(type) : entityId(boss);
+        // Native reinforcements can outlive their Kraken. Their persisted exact
+        // spawn provenance keeps damage stable after owner removal or unload.
+        // Player ownership was excluded above; unmarked/pre-gate pirates do not
+        // enter this path and no boss is guessed from type or proximity.
+        if (bossId.isEmpty() && (hasKrakenSummonOrigin(source.getEntity(),0)
+                || hasKrakenSummonOrigin(direct,0) || hasKrakenSummonOrigin(riseActor,0))) {
+            bossId = BossesRiseSummonOwnership.KRAKEN_ID;
+        }
         if (bossId.isEmpty() && isGauntletDeathExplosion(source, type)) {
             bossId = "bosses_of_mass_destruction:gauntlet";
         }
@@ -102,9 +125,17 @@ public final class BossDamageBalance {
                 || type.equals("minecraft:in_fire") || type.equals("minecraft:lava")
                 || type.equals("minecraft:wither") || type.equals("neoforge:poison")
                 || type.equals("cataclysm:abyssal_burn")) return;
-        double scale=difficultyRatio(source, victim.level().getDifficulty(), event.getAmount());
-        float hardAmount=(float)(event.getAmount()/scale);
+        Difficulty difficulty = victim.level().getDifficulty();
+        float original = event.getContainer().getOriginalDamage();
+        if (original <= 0 || !Float.isFinite(original) || !Float.isFinite(event.getAmount())) return;
+        float nativeHard = (float)toHard(source, difficulty, original);
+        float currentHard = (float)toHard(source, difficulty, event.getAmount());
+        double fixedBaseline = nativeHard;
+        if (bossId.equals("twilightforest:knight_phantom") && direct == boss && boss instanceof LivingEntity knight) {
+            fixedBaseline = toHard(source,difficulty,original + knightmetalBonus(knight,victim));
+        }
         String animation=animationName(boss);
+        if (bossId.startsWith("block_factorys_bosses:")) animation += " " + riseStateName(boss);
         if (bossId.equals("minecraft:ender_dragon") && source.getDirectEntity() instanceof AreaEffectCloud cloud) {
             animation += dragonCloudKind(cloud);
         }
@@ -113,7 +144,7 @@ public final class BossDamageBalance {
         if (bossId.equals("cataclysm:ignis")) state=intMethod(boss,"getAnimationTick",-1);
         if (bossId.equals("bosses_of_mass_destruction:obsidilith")) state=intField(boss,"currentAttack",state);
         int rage=intMethod(boss,"getRageMeter",0);
-        Decision decision=evaluate(bossId,type,entityId(direct),animation,state,rage,hardAmount,
+        Decision decision=evaluate(bossId,type,entityId(direct),animation,state,rage,nativeHard,currentHard,currentHard / fixedBaseline,
             source.is(DamageTypeTags.BYPASSES_ARMOR),source.is(DamageTypeTags.BYPASSES_ENCHANTMENTS),
             source.is(DamageTypeTags.DAMAGES_HELMET),attackTrace());
         if (!decision.changed()) {
@@ -149,11 +180,64 @@ public final class BossDamageBalance {
     }
     public static Decision evaluate(String bossId,String damageType,String directType,String animation,
             int state,int rage,float rawHard,boolean bypassArmor,boolean bypassEnchantments,boolean helmetDamage,String trace) {
-        Context c=new Context(bossId,damageType,directType,animation.toLowerCase(Locale.ROOT),state,rage,rawHard,
+        return evaluate(bossId,damageType,directType,animation,state,rage,rawHard,rawHard,1,bypassArmor,bypassEnchantments,helmetDamage,trace);
+    }
+    private static Decision evaluate(String bossId,String damageType,String directType,String animation,
+            int state,int rage,float rawHard,float currentHard,double fixedMultiplier,boolean bypassArmor,boolean bypassEnchantments,boolean helmetDamage,String trace) {
+        // Classification uses the original hit. A fixed target preserves prior modifiers once;
+        // cap and proportional rules already use the adjusted input directly.
+        Context c=new Context(bossId,damageType,directType,animation.toLowerCase(Locale.ROOT),state,rage,currentHard,fixedMultiplier,
             bypassArmor,bypassEnchantments,helmetDamage,trace.toLowerCase(Locale.ROOT));
         if (rawHard<=0) return unchanged(c,"zero");
         boolean explosion=c.type.contains("explosion") || c.type.equals("twilightforest:lich_bomb");
         switch (bossId) {
+            case "block_factorys_bosses:infernal_dragon":
+                if (explosion) return cap(c,"rise_dragon.blast");
+                if (c.direct.equals("block_factorys_bosses:blazing_fire_ball")) return set(c,"rise_dragon.fireball");
+                if (c.type.equals("minecraft:magic")) return set(c,"rise_dragon.breath");
+                if (melee(c)) {
+                    if (c.animation.contains("tail") || c.animation.contains("flight_dash")) return set(c,"rise_dragon.tail");
+                    if (c.animation.contains("bite")) return set(c,"rise_dragon.bite");
+                    return set(c,"rise_dragon.claw");
+                }
+                return unchanged(c,"unmatched Rise dragon attack");
+            case "block_factorys_bosses:underworld_knight":
+                if (c.type.equals("minecraft:in_wall") && c.trace.contains("attackcombo1")) return set(c,"rise_knight.ground_wave");
+                if (explosion && c.direct.equals("block_factorys_bosses:soul_shockwave")) return cap(c,"rise_knight.soul_blast");
+                if (c.direct.equals("block_factorys_bosses:soul_shockwave") || c.direct.equals("block_factorys_bosses:sword_wave")) return set(c,"rise_knight.shockwave");
+                if (c.direct.equals("block_factorys_bosses:rift_projectile") || c.direct.equals("block_factorys_bosses:big_rift_projectile")) return set(c,"rise_knight.rift");
+                if (melee(c)) {
+                    if (rawHard < 4) return cap(c,"rise_knight.repel");
+                    if (c.animation.contains("heavy") || c.animation.contains("jump_attack") || c.animation.contains("revenge")) return set(c,"rise_knight.heavy");
+                    return set(c,"rise_knight.melee");
+                }
+                return unchanged(c,"unmatched Rise knight attack");
+            case "block_factorys_bosses:yeti":
+                if (c.direct.equals("block_factorys_bosses:ice_spike")) return set(c,"rise_yeti.ice_spike");
+                if (c.direct.equals("block_factorys_bosses:ice_spike_cluster")) return set(c,"rise_yeti.ice_cluster");
+                if (c.direct.equals("block_factorys_bosses:ice_spike_pr")) return set(c,"rise_yeti.ice_projectile");
+                if (c.type.equals("minecraft:freeze")) return set(c,"rise_yeti.frost");
+                if (melee(c)) return set(c,c.animation.contains("smash") || c.animation.contains("punch") ? "rise_yeti.smash":"rise_yeti.melee");
+                return unchanged(c,"unmatched Rise yeti attack");
+            case "block_factorys_bosses:sandworm":
+                if (c.direct.equals("block_factorys_bosses:poison_spit_pr")) return set(c,"rise_sandworm.poison_spit");
+                if (c.direct.equals("block_factorys_bosses:sand_column")) return set(c,"rise_sandworm.sand_column");
+                // Native collisions scale down with distance. Keep that gradient
+                // instead of raising every glancing contact to the same damage.
+                if (melee(c)) {
+                    if (c.animation.contains("earthquake")) return scaleCap(c,"rise_sandworm.slam",15,"rise_sandworm.slam");
+                    if (c.animation.contains("bite")) return scaleCap(c,"rise_sandworm.bite",15,"rise_sandworm.bite");
+                    return scaleCap(c,"rise_sandworm.contact",15,"rise_sandworm.bite");
+                }
+                return unchanged(c,"unmatched Rise sandworm attack");
+            case "block_factorys_bosses:kraken":
+                if (explosion) return cap(c,"rise_kraken.blast");
+                if (c.direct.equals("block_factorys_bosses:cannonball")) return set(c,"rise_kraken.cannonball");
+                if (c.direct.equals("block_factorys_bosses:thrown_crate")) return set(c,"rise_kraken.crate");
+                if (c.direct.equals("block_factorys_bosses:kraken_trident")) return set(c,"rise_kraken.trident");
+                if (c.type.equals("block_factorys_bosses:kraken_tentacle_smash")) return scaleCap(c,"rise_kraken.tentacle",15,"rise_kraken.tentacle");
+                if (melee(c) || c.type.equals("minecraft:arrow")) return set(c,"rise_kraken.minion");
+                return unchanged(c,"unmatched Rise kraken attack");
             case "minecraft:wither":
                 if (explosion) return cap(c,c.direct.equals("minecraft:wither") ? "wither.spawn_explosion":"wither.splash");
                 if (c.type.equals("minecraft:wither_skull") || c.direct.equals("minecraft:wither_skull")) return set(c,"wither.skull");
@@ -175,6 +259,7 @@ public final class BossDamageBalance {
                 if (melee(c)) return set(c,"warden.melee");
                 return unchanged(c,"unmatched warden attack");
             case "twilightforest:naga":
+                if (!melee(c)) return unchanged(c,"unmatched naga attack");
                 if(c.trace.contains("nagasegment")) return set(c,"naga.body");
                 if(c.trace.contains("naga.dohurttarget")) return set(c,"naga.head");
                 return set(c,rawHard<=3.05 ? "naga.body":"naga.head");
@@ -184,8 +269,12 @@ public final class BossDamageBalance {
                 if (melee(c)) return set(c,"twilight_lich.melee");
                 return unchanged(c,"unmatched lich attack");
             case "twilightforest:minoshroom":
-                return set(c,c.type.equals("twilightforest:slam") ? "minoshroom.slam":"minoshroom.axe");
+                if (c.type.equals("twilightforest:slam")) return set(c,"minoshroom.slam");
+                if (melee(c) || c.type.equals("twilightforest:axing")) return set(c,"minoshroom.axe");
+                return unchanged(c,"unmatched minoshroom attack");
             case "twilightforest:knight_phantom":
+                if (c.type.equals("twilightforest:thrown_axe") || c.type.equals("twilightforest:thrown_pickaxe")) return set(c,"knight_phantom.ordinary");
+                if (!melee(c)) return unchanged(c,"unmatched knight phantom attack");
                 return set(c,c.animation.contains("charging") || (melee(c)&&rawHard>=17.9) ? "knight_phantom.charge":"knight_phantom.ordinary");
             case "twilightforest:alpha_yeti":
                 if (c.type.equals("twilightforest:falling_ice")) return cap(c,"alpha_yeti.falling_ice");
@@ -203,7 +292,9 @@ public final class BossDamageBalance {
                 if (c.type.equals("minecraft:fireball") || c.direct.contains("fireball")) return set(c,"ur_ghast.fireball");
                 return unchanged(c,"unmatched ur-ghast attack");
             case "twilightforest:snow_queen":
-                return set(c,c.type.equals("twilightforest:chilling_breath") ? "snow_queen.beam":"snow_queen.contact");
+                if (c.type.equals("twilightforest:chilling_breath")) return set(c,"snow_queen.beam");
+                if (melee(c) || c.type.equals("twilightforest:squish")) return set(c,"snow_queen.contact");
+                return unchanged(c,"unmatched snow queen attack");
             case "bosses_of_mass_destruction:lich":
                 if (explosion) return cap(c,"night_lich.comet");
                 if (c.type.equals("minecraft:thrown") || c.direct.contains("magic_missile")) return set(c,"night_lich.missile");
@@ -213,14 +304,15 @@ public final class BossDamageBalance {
                 if (c.trace.contains("waveaction")) return set(c,"obsidilith.wave");
                 if (c.trace.contains("burstaction")) return set(c,"obsidilith.burst");
                 if (c.trace.contains("spikeaction")) return set(c,"obsidilith.spikes");
+                if (!c.type.equals("bosses_of_mass_destruction:shield_piercing")) return unchanged(c,"unmatched obsidilith attack");
                 if (state==6) return set(c,"obsidilith.wave");
                 if (state==5) return set(c,"obsidilith.burst");
-                if (c.type.equals("bosses_of_mass_destruction:shield_piercing")) return set(c,"obsidilith.spikes");
-                return unchanged(c,"unmatched obsidilith attack");
+                return set(c,"obsidilith.spikes");
             case "bosses_of_mass_destruction:gauntlet":
                 if (explosion) return cap(c,"nether_gauntlet.explosion");
                 if (c.trace.contains("laseraction")) return set(c,"nether_gauntlet.laser");
                 if (c.trace.contains("punchaction")) return set(c,"nether_gauntlet.punch");
+                if (!melee(c)) return unchanged(c,"unmatched gauntlet attack");
                 if (rawHard<20) return set(c,"nether_gauntlet.laser");
                 return set(c,"nether_gauntlet.punch");
             case "bosses_of_mass_destruction:void_blossom":
@@ -262,6 +354,9 @@ public final class BossDamageBalance {
             case "cataclysm:maledictus":
                 if (c.direct.contains("arrow") || c.type.equals("cataclysm:maledictio_sagitta")) return set(c,"maledictus.arrow");
                 if (c.type.equals("cataclysm:maledictio_anima")) return cap(c,"maledictus.anima");
+                if (!melee(c) && !c.type.equals("cataclysm:maledictio") && !c.type.equals("cataclysm:maledictio_magicae")) {
+                    return unchanged(c,"unmatched maledictus attack");
+                }
                 double r=Math.max(0,Math.min(5,rage));
                 double desired=target("maledictus.mace_min")+(target("maledictus.mace_max")-target("maledictus.mace_min"))*r/5;
                 double ordinaryRaw=(13*(1+0.2*r)+1.6)*1.5;
@@ -282,9 +377,20 @@ public final class BossDamageBalance {
         }
     }
 
+    /** Twilight Forest 4.8.3345 ToolEvents.doKnightmetalToolLogic adds local damage before
+     * our listener. The approved Knight targets already include this native equipment bonus. */
+    private static int knightmetalBonus(LivingEntity knight,Player victim) {
+        String item = BuiltInRegistries.ITEM.getKey(knight.getMainHandItem().getItem()).toString();
+        if (victim.getArmorValue() > 0 && (item.equals("twilightforest:knightmetal_sword") || item.equals("twilightforest:knightmetal_pickaxe"))) {
+            float cover = victim.getArmorCoverPercentage();
+            return cover > 0 ? (int)(2 * cover) : 2;
+        }
+        return victim.getArmorValue() == 0 && item.equals("twilightforest:knightmetal_axe") ? 2 : 0;
+    }
+
     private static boolean melee(Context c) { return c.type.equals("minecraft:mob_attack") || c.type.equals("twilightforest:haunt"); }
     private static Decision unchanged(Context c,String reason) { return new Decision(reason,c.input,false); }
-    private static Decision set(Context c,String key) { return decision(key,raw(c,key)); }
+    private static Decision set(Context c,String key) { return decision(key,raw(c,key)*c.fixedMultiplier); }
     private static Decision cap(Context c,String key) { return decision(key+".cap",Math.min(c.input,raw(c,key))); }
     private static Decision scaleCap(Context c,String key,double baseline,String capKey) { return ratioCap(c,key,target(key),baseline,capKey); }
     private static Decision ratioCap(Context c,String key,double hearts,double baseline,String capKey) {
@@ -360,28 +466,42 @@ public final class BossDamageBalance {
     private static Entity walkOwner(Entity entity,int depth) {
         if(entity==null || depth>4 || entity instanceof Player) return null;
         if(BOSS_IDS.contains(entityId(entity))) return entity;
-        Object owner=entity instanceof Projectile projectile ? projectile.getOwner():invoke(entity,"getOwner");
-        if(!(owner instanceof Entity)) owner=invoke(entity,"getCaster");
-        if(!(owner instanceof Entity)) owner=invoke(entity,"getShooter");
+        Object owner=damageOwner(entity);
         return owner instanceof Entity e && e!=entity ? walkOwner(e,depth+1):null;
     }
     private static boolean ownedByPlayer(Entity entity,int depth) {
         if(entity==null || depth>4) return false;
         if(entity instanceof Player) return true;
-        Object owner=entity instanceof Projectile p ? p.getOwner():invoke(entity,"getOwner");
-        if(!(owner instanceof Entity)) owner=invoke(entity,"getCaster");
-        if(!(owner instanceof Entity)) owner=invoke(entity,"getShooter");
+        Object owner=damageOwner(entity);
         return owner instanceof Entity e && e!=entity && ownedByPlayer(e,depth+1);
     }
+    private static boolean hasKrakenSummonOrigin(Entity entity,int depth) {
+        if(entity==null || depth>4 || entity instanceof Player) return false;
+        if(BossesRiseSummonOwnership.hasKrakenOrigin(entity)) return true;
+        Object owner=damageOwner(entity);
+        return owner instanceof Entity e && e!=entity && hasKrakenSummonOrigin(e,depth+1);
+    }
+    private static Object damageOwner(Entity entity) {
+        Object owner=entity instanceof Projectile projectile ? projectile.getOwner():invoke(entity,"getOwner");
+        if(!(owner instanceof Entity)) owner=invoke(entity,"getCaster");
+        if(!(owner instanceof Entity)) owner=invoke(entity,"getShooter");
+        if(!(owner instanceof Entity) && entityId(entity).startsWith("block_factorys_bosses:")) {
+            owner=invoke(entity,"getOwnerKraken");
+            // Tentacles cache the Kraken only during baseTick. Resolve their
+            // persisted owner on the first tick too, using an exact UUID only.
+            if(!(owner instanceof Entity) && entity.level() instanceof ServerLevel level
+                    && invoke(entity,"getOwnerUUID") instanceof UUID uuid) owner=level.getEntity(uuid);
+        }
+        if(!(owner instanceof Entity)) owner=BossesRiseSummonOwnership.loadedOwner(entity);
+        return owner;
+    }
     private static String entityId(Entity entity) { return entity==null ? "":BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(); }
-    private static double difficultyRatio(DamageSource source,Difficulty difficulty,float amount) {
-        if(!source.scalesWithDifficulty()) return 1;
+    static double toHard(DamageSource source,Difficulty difficulty,double amount) {
+        if(!source.scalesWithDifficulty()) return amount;
         return switch(difficulty) {
-            case HARD -> 1;
-            case NORMAL -> 2.0/3;
-            // Easy uses min(normal/2+1,normal); invert before reapplying a new amount below.
-            case EASY -> amount<=2 ? 2.0/3 : amount/(3*(amount-1));
-            default -> 1;
+            case NORMAL -> amount * 1.5;
+            case EASY -> amount <= 2 ? amount * 1.5 : (amount - 1) * 3;
+            default -> amount;
         };
     }
     private static double fromHard(DamageSource source,Difficulty difficulty,double hardDamage) {
@@ -410,7 +530,13 @@ public final class BossDamageBalance {
             Method method=METHODS.get(key);
             if(method==null) { method=object.getClass().getMethod(name); METHODS.put(key,method); }
             return method.invoke(object);
-        } catch(ReflectiveOperationException|RuntimeException ignored) { MISSING_METHODS.add(key); return null; }
+        } catch(NoSuchMethodException absent) {
+            MISSING_METHODS.add(key);
+            return null;
+        } catch(ReflectiveOperationException | RuntimeException failedCall) {
+            // The same accessor may succeed on another entity or after its state changes.
+            return null;
+        }
     }
     private static int intMethod(Object o,String name,int fallback) { Object v=invoke(o,name);return v instanceof Number n ? n.intValue():fallback; }
     private static boolean boolMethod(Object o,String name) { return Boolean.TRUE.equals(invoke(o,name)); }
@@ -450,9 +576,19 @@ public final class BossDamageBalance {
         }
         return "";
     }
+    private static String riseStateName(Entity boss) {
+        Object state = invoke(boss,"getState");
+        Object name = invoke(state,"name");
+        if (name instanceof String value) return value;
+        Object controller = invoke(boss,"getStateController");
+        Object ref = invoke(controller,"getActiveStateRef");
+        Object stateName = invoke(ref,"getName");
+        return stateName instanceof String value ? value : "";
+    }
     private static String attackTrace() {
         return StackWalker.getInstance().walk(s->s.filter(f->{String n=f.getClassName();return n.startsWith("twilightforest.")
             || n.startsWith("com.github.L_Ender.cataclysm.") || n.startsWith("com.cerbon.bosses_of_mass_destruction.")
+            || n.startsWith("net.unusual.block_factorys_bosses.")
             || n.equals("net.minecraft.world.entity.boss.enderdragon.EnderDragon");})
             .limit(12).map(f->f.getClassName()+"."+f.getMethodName()+"(").collect(Collectors.joining(";")));
     }

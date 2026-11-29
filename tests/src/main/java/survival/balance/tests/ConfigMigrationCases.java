@@ -122,6 +122,21 @@ final class ConfigMigrationCases {
             calibratedLegacy("twilight_lich.bomb","twilightforest:lich","twilightforest:lich_bomb",true,false,4);
             calibratedLegacy("maledictus.anima","cataclysm:maledictus","cataclysm:maledictio_anima",false,true,7);
 
+            for (boolean explicitSchema : new boolean[]{false,true}) {
+                JsonObject mixed = custom.deepCopy();
+                if (explicitSchema) mixed.addProperty("schemaVersion",1);
+                mixed.getAsJsonObject("damageTargets").addProperty("ignis.ultimate",9.5);
+                mixed.getAsJsonObject("damageTargets").addProperty("maledictus.anima",6.5);
+                mixed.getAsJsonObject("damageTargets").addProperty("rise_dragon.claw",4.25);
+                mixed.getAsJsonObject("damageTargets").addProperty("ur_ghast.combined",7.75);
+                loadUnchanged(directory.resolve("mixed-era-" + explicitSchema + ".json"),mixed,load);
+                for (String key : new String[]{"ignis.ultimate","maledictus.anima","rise_dragon.claw","ur_ghast.combined"}) {
+                    eq("mixed_value_" + explicitSchema + key,mixed.getAsJsonObject("damageTargets").get(key).getAsDouble(),number(api,key,-1));
+                    check("mixed_diamond_units_" + explicitSchema + key,!(Boolean)api.getMethod("usesLegacyDamageReference",String.class).invoke(null,key));
+                }
+                check("mixed_old_heavy_keeps_units_" + explicitSchema,(Boolean)api.getMethod("usesLegacyDamageReference",String.class).invoke(null,"ignis.heavy"));
+            }
+
             JsonObject current=new JsonObject(),newDamage=new JsonObject();
             current.addProperty("schemaVersion",2);current.addProperty("damageReference","hard_plain_diamond");
             BalanceExpectations.TARGETS.forEach(newDamage::addProperty);current.add("damageTargets",newDamage);
@@ -131,12 +146,15 @@ final class ConfigMigrationCases {
             for(String invalid:new String[]{
                 "{\"schemaVersion\":0}","{\"schemaVersion\":3}","{\"schemaVersion\":2,\"damageReference\":\"hard_netherite_protection4\"}",
                 "{\"damageTargets\":{\"naga.head\":-1}}","{\"healthTargets\":{\"minecraft:warden\":0}}",
-                "{\"legacyDamageTargets\":{\"naga.head\":1001}}","{\"damageTargets\":{\"naga.head\":\"NaN\"}}"
+                "{\"legacyDamageTargets\":{\"naga.head\":1001}}","{\"damageTargets\":{\"naga.head\":\"NaN\"}}",
+                "{\"schemaVersion\":2.5}","{\"schemaVersion\":\"2\"}","{\"debug\":\"true\"}",
+                "{\"damageTargets\":{\"naga.head\":\"4.5\"}}","{\"healthTargets\":[]}"
             }) {
                 Path file=directory.resolve("invalid-"+Math.abs(invalid.hashCode())+".json");Files.writeString(file,invalid);
                 boolean rejected=false;try{load.invoke(null,file);}catch(InvocationTargetException expected){rejected=expected.getCause() instanceof IllegalStateException;}
                 check("invalid_rejected_"+Math.abs(invalid.hashCode()),rejected);
                 check("invalid_file_unmodified_"+Math.abs(invalid.hashCode()),Files.readString(file).equals(invalid));
+                check("invalid_preserves_active_config_"+Math.abs(invalid.hashCode()),current.equals(active.get(null)));
             }
             Path missing=directory.resolve("deliberately-missing-"+java.util.UUID.randomUUID()+".json");load.invoke(null,missing);
             eq("missing_file_defaults",4.5,number(api,"naga.head",4.5));check("missing_file_not_created",!Files.exists(missing));

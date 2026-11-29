@@ -1,0 +1,46 @@
+name: Publish verified release
+on:
+  push:
+    branches: [main]
+    paths: [gradle.properties]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21.0.11+10'
+      - name: Build and verify tested checksum
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path gradle.properties -Pattern '^mod_version=(\d+\.\d+\.\d+)$').Matches.Groups[1].Value
+          if (!$version) { throw 'Expected mod_version=MAJOR.MINOR.PATCH' }
+          $jar = "build/libs/survival-boss-balance-$version.jar"
+          $checksum = "docs/releases/$version.sha256"
+          $notes = "docs/releases/$version.md"
+          if (!(Test-Path $notes)) { throw "Missing release notes: $notes" }
+          $expected, $filename = (Get-Content $checksum -Raw).Trim() -split '\s+',2
+          if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or $filename -cne (Split-Path $jar -Leaf)) { throw 'Invalid release checksum entry' }
+          .\gradlew.bat build clientPlaytestClasses --console=plain
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $jar -Algorithm SHA256).Hash -ne $expected) { throw 'Build differs from the verified JAR' }
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Publish tag, notes and assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = $env:RELEASE_VERSION
+          $tag = "v$v"
+          gh release create $tag "build/libs/survival-boss-balance-$v.jar" "docs/releases/$v.sha256" --target $env:GITHUB_SHA --title "Better Bosses $tag" --notes-file "docs/releases/$v.md"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

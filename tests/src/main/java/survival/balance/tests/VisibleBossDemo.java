@@ -43,7 +43,6 @@ import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.common.util.FakePlayer;
@@ -54,7 +53,6 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /** Isolated, visible natural-AI demonstration. Never invokes hurt or any attack method. */
 public final class VisibleBossDemo {
-    private static final AABB ARENA=new AABB(-40,195,-40,56,285,56);
     private static final Path LOG=Path.of("../tests/results/visible-boss-demo.jsonl");
     private static final Gson JSON=new Gson();
     private static final Set<String> IDS=Set.of("twilightforest:naga","twilightforest:lich","twilightforest:minoshroom","twilightforest:knight_phantom","twilightforest:alpha_yeti","twilightforest:hydra","twilightforest:ur_ghast","twilightforest:snow_queen","bosses_of_mass_destruction:lich","bosses_of_mass_destruction:void_blossom","bosses_of_mass_destruction:gauntlet","bosses_of_mass_destruction:obsidilith","cataclysm:netherite_monstrosity","cataclysm:ender_guardian","cataclysm:the_harbinger","cataclysm:ancient_remnant","cataclysm:the_leviathan","cataclysm:scylla","cataclysm:maledictus","cataclysm:ignis");
@@ -82,7 +80,7 @@ public final class VisibleBossDemo {
     private static void guard() { if(!Boolean.getBoolean("survival.bossBalance.testMode"))throw new IllegalStateException("Isolated test-mode JVM required"); }
     private static void requireStage(){guard();if(player==null||boss==null||boss.isRemoved())throw new IllegalStateException("Stage a boss first");}
     private static int stage(CommandSourceStack source,String id) {
-        guard();if(!IDS.contains(id))throw new IllegalArgumentException("Not one of the twenty tested bosses: "+id);
+        guard();FightLifecycle.requireIdle();if(!IDS.contains(id))throw new IllegalArgumentException("Not one of the twenty tested bosses: "+id);
         MinecraftServer server=source.getServer();stop(server);
         player=server.getPlayerList().getPlayerByName("TFHealthTest");
         if(player==null||player instanceof FakePlayer)throw new IllegalStateException("Real TFHealthTest client must be connected");
@@ -161,7 +159,6 @@ public final class VisibleBossDemo {
     }
     private static void freeze() {
         if(boss!=null){boss.setNoAi(true);boss.setTarget(null);boss.getNavigation().stop();}
-        if(player!=null)for(Entity e:player.serverLevel().getAllEntities())if(e instanceof Mob mob&&ARENA.contains(e.position())){mob.setNoAi(true);mob.setTarget(null);}
     }
     private static boolean isBossSource(DamageSource source) {
         if(boss==null)return false;
@@ -172,7 +169,7 @@ public final class VisibleBossDemo {
     }
     private static boolean owns(Entity e,int depth) {
         if(e==null||depth>5||e instanceof ServerPlayer)return false;
-        if(e==boss||entityType(e).equals(bossId))return true;
+        if(e==boss||e.getTags().contains("bbshow_entity"))return true;
         if(e instanceof Projectile p&&owns(p.getOwner(),depth+1))return true;
         for(String method:List.of("getOwner","getCaster","getShooter","getParent","getMaster"))try{Object owner=e.getClass().getMethod(method).invoke(e);if(owner instanceof Entity other&&other!=e&&owns(other,depth+1))return true;}catch(Exception ignored){}
         return false;
@@ -190,9 +187,17 @@ public final class VisibleBossDemo {
     private static void title(String heading,String subtitle) {if(player==null)return;player.connection.send(new ClientboundSetTitlesAnimationPacket(5,90,10));player.connection.send(new ClientboundSetTitleTextPacket(Component.literal(heading)));player.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(subtitle)));}
     private static int status(CommandSourceStack source){String json=JSON.toJson(state());source.sendSuccess(()->Component.literal("BBSHOW "+json),true);return 1;}
     private static void emit(String kind){Map<String,Object> row=state();row.put("record",kind);row.put("timestamp",java.time.Instant.now().toString());String json=JSON.toJson(row);System.out.println("BBSHOW "+json);try{Files.createDirectories(LOG.getParent());Files.writeString(LOG,json+System.lineSeparator(),StandardOpenOption.CREATE,StandardOpenOption.APPEND);}catch(Exception ex){ex.printStackTrace();}}
-    private static void stop(MinecraftServer server) {
-        running=false;pendingRecord=false;freeze();ServerLevel level=server.overworld();
-        List<Entity> discard=new ArrayList<>();for(Entity e:level.getAllEntities())if(!(e instanceof ServerPlayer)&&(ARENA.contains(e.position())||e.getTags().contains("bbshow_entity")))discard.add(e);
-        for(Entity e:discard)e.discard();boss=null;phase="idle";hit=false;
+    static void stop(MinecraftServer server) {
+        guard();
+        running=false;
+        pendingRecord=false;
+        for(Entity entity:server.overworld().getAllEntities()){
+            if(owns(entity,0))entity.addTag("bbshow_entity");
+        }
+        FightLifecycle.discardTagged(server.overworld(), "bbshow_entity");
+        boss=null;
+        player=null;
+        phase="idle";
+        hit=false;
     }
 }

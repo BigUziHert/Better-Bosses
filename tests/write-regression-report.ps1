@@ -1,12 +1,15 @@
-param([string]$ResultsDirectory=(Join-Path $PSScriptRoot 'results'),[string]$OutputDirectory=(Join-Path $PSScriptRoot 'reports'))
+param(
+    [string]$ResultsDirectory=(Join-Path $PSScriptRoot 'results'),
+    [string]$OutputDirectory=(Join-Path $PSScriptRoot 'reports'),
+    [string]$SourceAudit,
+    [string[]]$RequiredSuites=@('health','fixed_health','damage','actual_attacks','vanilla','boss_bars','exhaustive_twilight','exhaustive_bmd','exhaustive_cataclysm','armor_matrix','armor_effects','multiplayer_targets','preinstall_prepare','preinstall_verify')
+)
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
-$suites=@(Get-ChildItem -LiteralPath $ResultsDirectory -File -Filter '*.json' | Sort-Object Name | ForEach-Object {
-    $data=Get-Content -LiteralPath $_.FullName -Raw|ConvertFrom-Json
-    if($data -is [pscustomobject] -and $data.PSObject.Properties.Name -contains 'checks'){$data}
-})
-$checks=@($suites|ForEach-Object{$_.checks})
-if(@($checks|Where-Object passed -NE $true).Count){throw 'Failed assertions remain; do not produce a passing report'}
+. (Join-Path $PSScriptRoot 'report-validation.ps1')
+$sourceComparison=Read-SurvivalSourceAudit -Path $SourceAudit
+$suites=@(Read-PassingSuites -Directory $ResultsDirectory -RequiredSuites $RequiredSuites)
+$checks=@($suites | ForEach-Object { $_.checks })
 $armor=Get-Content -LiteralPath (Join-Path $ResultsDirectory 'armor-matrix.json') -Raw|ConvertFrom-Json
 $effects=Get-Content -LiteralPath (Join-Path $ResultsDirectory 'armor-effects.json') -Raw|ConvertFrom-Json
 if($armor.errors -or $effects.errors){throw 'Armor measurement errors remain'}
@@ -20,7 +23,7 @@ $lines.Add("**$($checks.Count) assertions passed, zero failures.** The run inclu
 $lines.Add('')
 $lines.Add('The new build includes fixed **Wither 900 HP**, **Ender Dragon 1,100 HP**, and **Warden 1,300 HP**, with the attack values from the earlier discussion. It also fixes Wither spawn healing at increased HP and the native solo/late-arriving Knight Phantom health-bar counter. The existing 20 boss profiles and attack tuning remain in place.')
 $lines.Add('')
-$lines.Add('**This work made no changes to S:\Survival and the new build was not installed there.** Mods/configs were copied into an isolated test directory. Original mod JARs and boss/combat configs matched the read-only baseline; an independently running production server regenerated one unrelated zfastnoise config file during testing. [Source audit](survival-read-only-audit.txt).')
+$lines.Add($sourceComparison.description)
 $lines.Add('')
 $lines.Add('## What passed')
 $lines.Add('')
@@ -72,5 +75,5 @@ $lines.Add('')
 $lines.Add('The deliverable contains the production JAR, optional example config and reports. The test helper and third-party mods are not part of the install package. Do not install the test helper on the survival server.')
 New-Item -ItemType Directory -Path $OutputDirectory -Force|Out-Null
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'REGRESSION-2026-11-04.md'),($lines -join "`n")+"`n",[Text.UTF8Encoding]::new($false))
-$manifest=[ordered]@{version='1.1.0';productionSha256=$jarHash;helperSha256=$helperHash;assertions=$checks.Count;failed=0;armorOutfits=$armor.outfitCount;armorMeasurements=$armor.measurementCount;setEffectMeasurements=$effects.measurementCount;sourceReadOnly=$true;installedIntoSurvival=$false}
+$manifest=[ordered]@{version='1.1.0';productionSha256=$jarHash;helperSha256=$helperHash;assertions=$checks.Count;failed=0;armorOutfits=$armor.outfitCount;armorMeasurements=$armor.measurementCount;setEffectMeasurements=$effects.measurementCount;sourceReadOnly=$sourceComparison.sourceReadOnly;installedIntoSurvival=$sourceComparison.installedIntoSurvival;sourceComparison=$sourceComparison}
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'test-run-manifest.json'),($manifest|ConvertTo-Json)+"`n",[Text.UTF8Encoding]::new($false))

@@ -97,6 +97,7 @@ public final class BossBalanceTests {
         ExhaustiveCapture.install();
         LegacyInstallCases.install();
         FullFightCases.install();
+        RiseFightCases.install();
     }
     private void register(RegisterCommandsEvent event) {
         var exhaustive = Commands.literal("exhaustive");
@@ -106,6 +107,17 @@ public final class BossBalanceTests {
                     runExhaustive(c.getSource(), suite, StringArgumentType.getString(c, "boss").trim()))));
         }
         event.getDispatcher().register(Commands.literal("bbtest").requires(s -> s.hasPermission(4))
+            .then(Commands.literal("risefightclient").then(Commands.argument("boss",ResourceLocationArgument.id())
+                .executes(c -> RiseFightCases.startClient(c.getSource(),fightBoss(c),"netherite_p4",12000,"BossPlaytest"))
+                .then(Commands.argument("ticks",IntegerArgumentType.integer(200,24000))
+                    .executes(c -> RiseFightCases.startClient(c.getSource(),fightBoss(c),"netherite_p4",IntegerArgumentType.getInteger(c,"ticks"),"BossPlaytest"))
+                    .then(Commands.argument("player",StringArgumentType.word()).executes(c -> RiseFightCases.startClient(c.getSource(),fightBoss(c),"netherite_p4",IntegerArgumentType.getInteger(c,"ticks"),StringArgumentType.getString(c,"player")))))))
+            .then(Commands.literal("risefight")
+                .then(Commands.literal("status").executes(c -> RiseFightCases.status(c.getSource())))
+                .then(Commands.literal("cancel").executes(c -> RiseFightCases.cancel(c.getSource())))
+                .then(Commands.literal("start").then(Commands.argument("boss",ResourceLocationArgument.id())
+                    .executes(c -> RiseFightCases.start(c.getSource(),fightBoss(c),"netherite_p4",12000))
+                    .then(Commands.argument("ticks",IntegerArgumentType.integer(200,24000)).executes(c -> RiseFightCases.start(c.getSource(),fightBoss(c),"netherite_p4",IntegerArgumentType.getInteger(c,"ticks")))))))
             .then(Commands.literal("fightclient").then(Commands.argument("boss",ResourceLocationArgument.id())
                 .then(Commands.argument("gear",StringArgumentType.word())
                     .executes(c -> FullFightCases.startClient(c.getSource(),fightBoss(c),StringArgumentType.getString(c,"gear"),3600,"BossPlaytest"))
@@ -119,7 +131,20 @@ public final class BossBalanceTests {
                     .then(Commands.argument("gear",StringArgumentType.word())
                         .executes(c -> FullFightCases.start(c.getSource(),fightBoss(c),StringArgumentType.getString(c,"gear"),3600))
                         .then(Commands.argument("ticks",IntegerArgumentType.integer(200,24000)).executes(c -> FullFightCases.start(c.getSource(),fightBoss(c),StringArgumentType.getString(c,"gear"),IntegerArgumentType.getInteger(c,"ticks"))))))))
+            .then(Commands.literal("harness_regression").executes(c -> runExtra(c.getSource(),"harness_regression")))
             .then(Commands.literal("combined_projectiles").executes(c -> runExtra(c.getSource(),"combined_projectiles")))
+            .then(Commands.literal("bossesrise").executes(c -> runExtra(c.getSource(),"bossesrise")))
+            .then(Commands.literal("rise_kraken_activation").executes(c -> runExtra(c.getSource(),"rise_kraken_activation")))
+            .then(Commands.literal("rise_sandworm_death").executes(c -> runExtra(c.getSource(),"rise_sandworm_death")))
+            .then(Commands.literal("rise_kraken_summons").executes(c -> runExtra(c.getSource(),"rise_kraken_summons")))
+            .then(Commands.literal("bossesrise_prepare").executes(c -> {
+                if (!Boolean.getBoolean("survival.bossBalance.testMode")) throw new IllegalStateException("Test mode required");
+                FightLifecycle.requireIdle();
+                ServerLevel level=c.getSource().getServer().overworld();
+                for(int x=-3;x<=3;x++) for(int z=-3;z<=3;z++) { level.setChunkForced(x,z,true); level.getChunk(x,z); }
+                c.getSource().sendSuccess(() -> Component.literal("Bosses Rise arena chunks requested; allow server ticks before bbtest bossesrise"),true);
+                return 1;
+            }))
             .then(Commands.literal("config_migration").executes(c -> runExtra(c.getSource(),"config_migration")))
             .then(Commands.literal("preinstall_prepare").executes(c -> runLegacy(c.getSource(),false)))
             .then(Commands.literal("preinstall_verify").executes(c -> runLegacy(c.getSource(),true)))
@@ -144,6 +169,11 @@ public final class BossBalanceTests {
         ServerLevel level=setup(source,suite);
         try {
             switch(suite){
+                case "bossesrise" -> BossesRiseCases.run(level,damagePlayer(level));
+                case "rise_kraken_activation" -> Class.forName("survival.balance.tests.RiseKrakenActivationCases").getDeclaredMethod("run",ServerLevel.class).invoke(null,level);
+                case "rise_sandworm_death" -> Class.forName("survival.balance.tests.RiseSandwormDeathCases").getDeclaredMethod("run",ServerLevel.class).invoke(null,level);
+                case "rise_kraken_summons" -> Class.forName("survival.balance.tests.RiseKrakenSummonCases").getDeclaredMethod("run",ServerLevel.class,TestPlayer.class).invoke(null,level,damagePlayer(level));
+                case "harness_regression" -> HarnessRegressionCases.run(source,level,RESULTS);
                 case "combined_projectiles" -> CompoundProjectileCases.run(level,RESULTS.resolve("combined-projectiles.json"));
                 case "config_migration" -> ConfigMigrationCases.run(RESULTS.resolve("config-migration-fixtures"));
                 case "armor_effects" -> Class.forName("survival.balance.tests.ArmorEffectsCases").getDeclaredMethod("run",ServerLevel.class,Path.class).invoke(null,level,RESULTS.resolve("armor-effects.json"));
@@ -151,7 +181,7 @@ public final class BossBalanceTests {
                 case "vanilla" -> Class.forName("survival.balance.tests.VanillaBossCases").getDeclaredMethod("run",ServerLevel.class,TestPlayer.class).invoke(null,level,damagePlayer(level));
                 case "boss_bars" -> Class.forName("survival.balance.tests.BossBarCases").getDeclaredMethod("run",ServerLevel.class).invoke(null,level);
             }
-        }catch(Throwable error){failure(suite,"all",error);if(error.getCause()!=null)error.getCause().printStackTrace();}
+        }catch(Throwable error){failure(suite,"all",error);}
         return finish(source);
     }
     private static String fightBoss(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
@@ -168,8 +198,9 @@ public final class BossBalanceTests {
         try {if(mode.equals("preinstall_verify_keep"))LegacyInstallCases.verifyKeep(level);else LegacyInstallCases.verifyInstalled(level);}catch(Throwable error){failure(mode,"all",error);}
         return finish(source);
     }
-    private static ServerLevel setup(CommandSourceStack source,String requestedPhase) {
+    static ServerLevel setup(CommandSourceStack source,String requestedPhase) {
         if (!Boolean.getBoolean("survival.bossBalance.testMode")) throw new IllegalStateException("Test mode JVM property is required");
+        FightLifecycle.requireIdle();
         phase=requestedPhase; CHECKS.clear(); cleanupPlayers();
         MinecraftServer server=source.getServer();
         server.setDifficulty(Difficulty.HARD,true);
@@ -243,7 +274,12 @@ public final class BossBalanceTests {
         CHECKS.add(row);
         System.out.println("BBTEST "+new GsonBuilder().create().toJson(row));
     }
+    static Throwable suiteCause(Throwable error) {
+        while(error instanceof java.lang.reflect.InvocationTargetException && error.getCause()!=null) error=error.getCause();
+        return error;
+    }
     private static void failure(String test,String entity,Throwable error) {
+        error=suiteCause(error);
         Map<String,Object> row=new LinkedHashMap<>();
         row.put("phase",phase);row.put("test",test);row.put("entity",entity);row.put("passed",false);row.put("error",error.toString());
         CHECKS.add(row); System.out.println("BBTEST "+new GsonBuilder().create().toJson(row)); error.printStackTrace();
@@ -410,9 +446,7 @@ public final class BossBalanceTests {
             method.setAccessible(true);
             method.invoke(null, level, victim);
         } catch (Throwable error) {
-            Throwable cause = error instanceof java.lang.reflect.InvocationTargetException && error.getCause() != null
-                ? error.getCause() : error;
-            failure("exhaustive_suite", suite, cause);
+            failure("exhaustive_suite", suite, error);
         }
         try {
             ExhaustiveCapture.write(RESULTS.resolve(phase + "-attacks.json"));

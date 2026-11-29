@@ -3,6 +3,22 @@
   "minVersion": "0.8",
   "package": "survival.balance.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["UrGhastExplosionMixin"],
+  "mixins": [
+    "UrGhastExplosionMixin",
+    "LeviathanBossBarMixin",
+    "BossesRiseKrakenHealthMixin",
+    "BossesRiseKrakenSummonsMixin",
+    "BossesRiseLegacyCinematicsMixin",
+    "BossesRiseStateCinematicsMixin",
+    "BossesRiseScriptedDeathMixin",
+    "BossesRiseSandwormCinematicsMixin",
+    "BossesRiseDragonCinematicsMixin",
+    "BossesRiseYetiCinematicsMixin",
+    "BossesRiseEntityDamageMixin",
+    "BossesRiseDragonDamageMixin",
+    "BossesRiseKnightDamageMixin",
+    "BossesRiseFireballDamageMixin"
+  ],
+  "client": ["BossesRiseClientCameraMixin"],
   "injectors": {"defaultRequire": 1}
 }

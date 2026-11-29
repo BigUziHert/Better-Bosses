@@ -4,6 +4,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -30,6 +31,7 @@ public final class BossHealthBalance {
             ResourceLocation.fromNamespaceAndPath("survival_tweaks", "twilight_boss_health_3x");
     private static final System.Logger LOG = System.getLogger("SurvivalBossBalance");
     private static final Map<Class<?>, Field> NAGA_FIELDS = new ConcurrentHashMap<>();
+    private static final Set<String> REPORTED_HEALTH_LIMITS = ConcurrentHashMap.newKeySet();
     private static final Map<Class<?>, Method> LICH_CLONE_METHODS = new ConcurrentHashMap<>();
     private record KnightAccess(Field total, Method update, Method nearby) {}
     private static final Map<Class<?>, KnightAccess> KNIGHT_ACCESS = new ConcurrentHashMap<>();
@@ -57,7 +59,12 @@ public final class BossHealthBalance {
             Map.entry("cataclysm:the_leviathan", 1100.0),
             Map.entry("cataclysm:scylla", 1100.0),
             Map.entry("cataclysm:maledictus", 1100.0),
-            Map.entry("cataclysm:ignis", 1100.0)
+            Map.entry("cataclysm:ignis", 1100.0),
+            Map.entry("block_factorys_bosses:infernal_dragon", 1400.0),
+            Map.entry("block_factorys_bosses:underworld_knight", 1100.0),
+            Map.entry("block_factorys_bosses:yeti", 1100.0),
+            Map.entry("block_factorys_bosses:sandworm", 1200.0),
+            Map.entry("block_factorys_bosses:kraken", 1500.0)
     );
 
     private BossHealthBalance() {}
@@ -153,7 +160,11 @@ public final class BossHealthBalance {
         AttributeInstance health = boss.getAttribute(Attributes.MAX_HEALTH);
         if (health == null) return;
 
-        double target = BalanceSettings.healthTarget(id, fallback);
+        double requested = BalanceSettings.healthTarget(id, fallback);
+        double target = health.getAttribute().value().sanitizeValue(requested);
+        if (target != requested && REPORTED_HEALTH_LIMITS.add(id)) {
+            BalanceSettings.LOG.warn("Maximum health for {} is limited to {} HP; configured {} HP. Check the server's maximum-health attribute range.", id, target, requested);
+        }
         CompoundTag root = boss.getPersistentData();
         boolean hasState = root.contains(DATA_KEY, Tag.TAG_COMPOUND);
         CompoundTag state = root.getCompound(DATA_KEY);

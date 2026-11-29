@@ -4,7 +4,6 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -54,11 +53,15 @@ public final class BossFightClientPilot {
         "bosses_of_mass_destruction:gauntlet","bosses_of_mass_destruction:obsidilith",
         "cataclysm:netherite_monstrosity","cataclysm:ender_guardian","cataclysm:the_harbinger",
         "cataclysm:ancient_remnant","cataclysm:the_leviathan","cataclysm:scylla",
-        "cataclysm:maledictus","cataclysm:ignis","minecraft:wither","minecraft:ender_dragon","minecraft:warden");
+        "cataclysm:maledictus","cataclysm:ignis","minecraft:wither","minecraft:ender_dragon","minecraft:warden",
+        "block_factorys_bosses:infernal_dragon","block_factorys_bosses:underworld_knight",
+        "block_factorys_bosses:yeti","block_factorys_bosses:sandworm","block_factorys_bosses:kraken");
     private long ticks;
     private boolean enabled;
     private int deadTicks;
-    private Path controls,log;
+    private Path controls;
+    private PilotLog log;
+    private final PilotControls inputs=new PilotControls();
     private String lastTarget="";
     private BlockPos miningBlock;
     private final List<BlockPos> runeTargets=new ArrayList<>();
@@ -76,23 +79,25 @@ public final class BossFightClientPilot {
     }
     private void tick(ClientTickEvent.Post event){
         Minecraft mc=Minecraft.getInstance();
-        if(controls==null){controls=mc.gameDirectory.toPath().resolve("bossfight-control.json");log=mc.gameDirectory.toPath().resolve("client-fight-events.jsonl");}
+        if(controls==null){controls=mc.gameDirectory.toPath().resolve("bossfight-control.json");log=new PilotLog(mc.gameDirectory.toPath().resolve("client-fight-events.jsonl"));}
         if(++ticks%20==0)readControl();
         var server=mc.getCurrentServer();
-        if(!enabled||server==null||!server.ip.equals("127.0.0.1:25576")||mc.player==null||mc.level==null||mc.gameMode==null){stopMining(mc);release(mc);return;}
+        if(!enabled||server==null||!server.ip.equals("127.0.0.1:25576")||mc.player==null||mc.level==null||mc.gameMode==null){releaseInputs(mc);return;}
         LocalPlayer player=mc.player;
         // These are real network-received, currently registered client bars. A screenshot
         // remains necessary to inspect custom renderers, clipping and HUD placement.
         if(ticks%20==0)record("received_boss_overlay",Map.of("hudHidden",mc.options.hideGui,"bars",bossBars(mc),"screen",mc.screen==null?"":mc.screen.getClass().getName(),"windowActive",mc.isWindowActive()));
         if(!player.isAlive()){
-            stopMining(mc);release(mc);
+            releaseInputs(mc);
             if(++deadTicks==60&&mc.screen instanceof DeathScreen){record("native_respawn_request",Map.of());player.respawn();}
             return;
         }
         deadTicks=0;
-        if(mc.screen!=null){stopMining(mc);release(mc);return;}
+        if(mc.screen!=null){releaseInputs(mc);return;}
         LivingEntity boss=nearestBoss(mc,player);
-        if(boss==null){arenaCenter=null;returningToArena=false;stopMining(mc);release(mc);return;}
+        if(boss==null){arenaCenter=null;returningToArena=false;releaseInputs(mc);return;}
+        if(nativeTerminalState(boss)){releaseInputs(mc);sample(player,boss);return;}
+        inputs.take();
         if(arenaCenter==null||!arenaBoss.equals(id(boss))){arenaCenter=player.position().add(boss.position()).scale(.5);arenaBoss=id(boss);returningToArena=false;endEncounter=boss instanceof EnderDragon;record("arena_anchor",Map.of("center",List.of(arenaCenter.x,arenaCenter.y,arenaCenter.z),"softReturn",!endEncounter));}
         if(!boss.getUUID().toString().equals(lastTarget)){stopMining(mc);runeTargets.clear();runeScanTick=0;lastTarget=boss.getUUID().toString();record("new_target",Map.of("boss",id(boss),"uuid",lastTarget));}
         boolean lichShielded=isShieldedLich(boss);
@@ -166,6 +171,23 @@ public final class BossFightClientPilot {
         return matches.stream().min(Comparator.comparingDouble(player::distanceToSqr)).orElse(null);
     }
     private Entity chooseTarget(Minecraft mc,LocalPlayer player,LivingEntity boss){
+        if(id(boss).equals("block_factorys_bosses:underworld_knight")){
+            Entity mark=null;
+            for(Entity entity:mc.level.entitiesForRendering())if(id(entity).equals("block_factorys_bosses:knight_mark")
+                    &&entity.isPickable()&&ownedBy(entity,boss)&&player.hasLineOfSight(entity)
+                    &&(mark==null||player.distanceToSqr(entity)<player.distanceToSqr(mark)))mark=entity;
+            if(mark!=null)return mark;
+        }
+        if(id(boss).equals("block_factorys_bosses:kraken")&&nativePhase(boss)==0){
+            Entity tentacle=null;
+            for(Entity entity:mc.level.entitiesForRendering())if(id(entity).equals("block_factorys_bosses:kraken_tentacle")
+                    &&entity instanceof LivingEntity living&&living.isAlive()&&ownedBy(entity,boss)){
+                Entity candidate=nearestPickablePart(player,entity);
+                if(candidate!=null&&(tentacle==null||player.getEyePosition().distanceToSqr(closest(candidate,player.getEyePosition()))
+                        <player.getEyePosition().distanceToSqr(closest(tentacle,player.getEyePosition()))))tentacle=candidate;
+            }
+            if(tentacle!=null)return tentacle;
+        }
         if(boss instanceof EnderDragon){
             EndCrystal crystal=null;
             for(Entity e:mc.level.entitiesForRendering())if(e instanceof EndCrystal c&&c.isAlive()&&player.distanceToSqr(c)<80*80&&player.hasLineOfSight(c)&&(crystal==null||player.distanceToSqr(c)<player.distanceToSqr(crystal)))crystal=c;
@@ -196,6 +218,26 @@ public final class BossFightClientPilot {
         }
         return best==null?boss:best;
     }
+    private static int nativePhase(LivingEntity boss){try{return ((Number)boss.getClass().getMethod("getBossPhase").invoke(boss)).intValue();}catch(ReflectiveOperationException unavailable){return Integer.MIN_VALUE;}}
+    private static boolean nativeTerminalState(LivingEntity boss){
+        String type=id(boss);int phase=nativePhase(boss);
+        if(type.equals("block_factorys_bosses:sandworm")&&phase==1||type.equals("block_factorys_bosses:kraken")&&phase==3)return true;
+        if(type.equals("block_factorys_bosses:yeti"))try{if(Boolean.TRUE.equals(boss.getClass().getMethod("isDead").invoke(boss)))return true;}catch(ReflectiveOperationException unavailable){}
+        if(type.equals("block_factorys_bosses:infernal_dragon")||type.equals("block_factorys_bosses:underworld_knight")||type.equals("block_factorys_bosses:yeti"))try{
+            Object state=boss.getClass().getMethod("getState").invoke(boss);
+            if(state!=null){String name=String.valueOf(state.getClass().getMethod("name").invoke(state));return name.equalsIgnoreCase("dead")||name.equalsIgnoreCase("death");}
+        }catch(ReflectiveOperationException unavailable){}
+        return false;
+    }
+    private static boolean ownedBy(Entity entity,Entity boss){try{return boss.getUUID().equals(entity.getClass().getMethod("getOwnerUUID").invoke(entity));}catch(ReflectiveOperationException unavailable){return false;}}
+    private static Entity nearestPickablePart(LocalPlayer player,Entity entity){
+        Entity best=entity.isPickable()&&player.hasLineOfSight(entity)?entity:null;
+        if(entity.isMultipartEntity()&&entity.getParts()!=null)for(Entity part:entity.getParts())
+            if(part!=null&&part.isPickable()&&player.hasLineOfSight(part)&&(best==null
+                    ||player.getEyePosition().distanceToSqr(closest(part,player.getEyePosition()))<player.getEyePosition().distanceToSqr(closest(best,player.getEyePosition()))))best=part;
+        return best;
+    }
+    static boolean isRiseBoss(String entityId){return entityId.startsWith("block_factorys_bosses:")&&BOSSES.contains(entityId);}
     private boolean isShieldedLich(LivingEntity boss){
         if(!id(boss).equals("twilightforest:lich"))return false;
         try{return ((Number)boss.getClass().getMethod("getShieldStrength").invoke(boss)).intValue()>0;}
@@ -261,7 +303,7 @@ public final class BossFightClientPilot {
         Vec3 facing=player.getLookAngle().multiply(1,0,1).normalize();
         Vec3 towardCenter=arenaCenter==null?Vec3.ZERO:arenaCenter.subtract(player.position()).multiply(1,0,1);
         boolean wasReturning=returningToArena;
-        if(!endEncounter&&arenaCenter!=null){if(towardCenter.length()>32)returningToArena=true;else if(towardCenter.length()<24)returningToArena=false;}
+        if(!endEncounter&&arenaCenter!=null){double outer=isRiseBoss(arenaBoss)?80:32,inner=isRiseBoss(arenaBoss)?64:24;if(towardCenter.length()>outer)returningToArena=true;else if(towardCenter.length()<inner)returningToArena=false;}
         if(wasReturning!=returningToArena)record(returningToArena?"arena_return_start":"arena_return_end",Map.of("distanceToAnchor",towardCenter.length()));
         double returnSide=0;
         if(returningToArena){Vec3 desired=towardCenter.normalize();double ahead=desired.dot(facing);forward=ahead>.25?1:ahead<-.25?-1:0;returnSide=desired.dot(new Vec3(facing.z,0,-facing.x));}
@@ -274,6 +316,9 @@ public final class BossFightClientPilot {
     }
     private static boolean supported(Minecraft mc,Vec3 position){BlockPos ahead=BlockPos.containing(position);return !mc.level.isEmptyBlock(ahead.below())||!mc.level.isEmptyBlock(ahead.below(2))||!mc.level.isEmptyBlock(ahead.below(3));}
     private void retreat(Minecraft mc,LocalPlayer player,boolean backwards){movement(mc,player,backwards?-1:0,true,player.horizontalCollision);}
+    private void releaseInputs(Minecraft mc){
+        inputs.release(()->{stopMining(mc);release(mc);});
+    }
     private static void release(Minecraft mc){mc.options.keyUp.setDown(false);mc.options.keyDown.setDown(false);mc.options.keyLeft.setDown(false);mc.options.keyRight.setDown(false);mc.options.keyJump.setDown(false);mc.options.keySprint.setDown(false);mc.options.keyUse.setDown(false);mc.options.keyAttack.setDown(false);}
     private static int findSlot(LocalPlayer player,String kind){
         for(int i=0;i<9;i++){var stack=player.getInventory().getItem(i);if(stack.isEmpty())continue;
@@ -315,6 +360,13 @@ public final class BossFightClientPilot {
         return result;
     }
     private void sample(LocalPlayer player,LivingEntity boss){if(ticks%20==0)record("sample",Map.of("health",player.getHealth(),"food",player.getFoodData().getFoodLevel(),"boss",id(boss),"bossHealth",boss.getHealth(),"distance",player.distanceTo(boss),"position",List.of(player.getX(),player.getY(),player.getZ()),"receivedBossBars",bossBars(Minecraft.getInstance()),"nativeCombatInputState",nativeCombatInputState(),"physics",physicsState(player)));}
-    private void record(String type,Map<String,Object> fields){try{var row=new java.util.LinkedHashMap<String,Object>();row.put("utc",Instant.now().toString());row.put("clientTick",ticks);row.put("event",type);row.putAll(fields);Files.writeString(log,JSON.toJson(row)+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);}catch(Exception ignored){}}
+    private void record(String type,Map<String,Object> fields){
+        var row=new java.util.LinkedHashMap<String,Object>();
+        row.put("utc",Instant.now().toString());
+        row.put("clientTick",ticks);
+        row.put("event",type);
+        row.putAll(fields);
+        log.append(row,JSON);
+    }
     private static String id(Entity entity){return BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();}
 }

@@ -5,6 +5,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -22,6 +23,9 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 
 /** Inputs are captured installed-version attack amounts; expected damage comes from the agreed design. */
 final class DamageCases {
@@ -122,7 +126,142 @@ final class DamageCases {
         actualAttacks(level,victim);
         actualCallsites(level,victim);
         controls(level,victim);
+        reviewedIntegrationCases(level,victim);
         effects(level,victim);
+    }
+
+    public static final class TransientAccessor {
+        private boolean ready;
+        public int readValue() {
+            if (!ready) throw new IllegalStateException("fixture not ready");
+            return 42;
+        }
+    }
+
+    private static void reviewedIntegrationCases(ServerLevel level,BossBalanceTests.TestPlayer victim) throws Exception {
+        Class<?> damage = Class.forName("survival.balance.BossDamageBalance");
+        Method invoke = damage.getDeclaredMethod("invoke",Object.class,String.class);
+        invoke.setAccessible(true);
+        TransientAccessor transientAccessor = new TransientAccessor();
+        BossBalanceTests.result("reflective_first_call_failed","all",1,invoke.invoke(null,transientAccessor,"readValue") == null ? 1 : 0);
+        transientAccessor.ready = true;
+        BossBalanceTests.result("reflective_transient_failure_recovers","all",42,((Number)invoke.invoke(null,transientAccessor,"readValue")).intValue());
+
+        class EarlierModifier implements Consumer<LivingIncomingDamageEvent> {
+            float multiplier = 0.5F;
+            public void accept(LivingIncomingDamageEvent event) {
+                if (event.getEntity() == victim) event.setAmount(event.getAmount() * multiplier);
+            }
+        }
+        var modifier = new EarlierModifier();
+        LivingEntity gauntlet = BossBalanceTests.damageBoss(level,"bosses_of_mass_destruction:gauntlet");
+        LivingEntity remnant = BossBalanceTests.damageBoss(level,"cataclysm:ancient_remnant");
+        LivingEntity hydra = BossBalanceTests.damageBoss(level,"twilightforest:hydra");
+        LivingEntity knight = BossBalanceTests.damageBoss(level,"twilightforest:knight_phantom");
+        try {
+            NeoForge.EVENT_BUS.addListener(EventPriority.LOW,LivingIncomingDamageEvent.class,modifier);
+            // A raw Hard punch of 24 crosses the 20-point classification boundary at half damage.
+            measureHit(victim,"earlier_modifier_keeps_gauntlet_punch",level.damageSources().mobAttack(gauntlet),
+                16F,BalanceExpectations.diamondHearts(BalanceExpectations.rawForDiamond(4.5) / 2));
+            measureHit(victim,"earlier_modifier_scales_proportional_hit_once",level.damageSources().mobAttack(remnant),
+                34.75F,BalanceExpectations.diamondHearts(BalanceExpectations.rawForDiamond(4.5) / 2));
+            var mortarType = level.registryAccess().registryOrThrow(Registries.DAMAGE_TYPE)
+                .getHolderOrThrow(ResourceKey.create(Registries.DAMAGE_TYPE,ResourceLocation.parse("twilightforest:hydra_mortar")));
+            DamageSource mortar = new DamageSource(mortarType,hydra,hydra);
+            measureHit(victim,"earlier_modifier_scales_capped_hit_once",mortar,
+                mortar.scalesWithDifficulty() ? 8F : 12F,BalanceExpectations.diamondHearts(6));
+            modifier.multiplier = 2;
+            measureHit(victim,"earlier_increase_keeps_fixed_punch_profile",level.damageSources().mobAttack(gauntlet),
+                16F,BalanceExpectations.diamondHearts(BalanceExpectations.rawForDiamond(4.5) * 2));
+            measureHit(victim,"earlier_increase_stops_at_mortar_cap",mortar,
+                mortar.scalesWithDifficulty() ? 32F : 48F,BalanceExpectations.target("hydra.mortar"));
+            var hauntType = level.registryAccess().registryOrThrow(Registries.DAMAGE_TYPE)
+                .getHolderOrThrow(ResourceKey.create(Registries.DAMAGE_TYPE,ResourceLocation.parse("twilightforest:haunt")));
+            var haunt = new DamageSource(hauntType,knight,knight);
+            measureHit(victim,"earlier_increase_above_knightmetal_native_baseline",haunt,
+                haunt.scalesWithDifficulty() ? 7F : 10.5F,BalanceExpectations.diamondHearts(BalanceExpectations.rawForDiamond(2) * 2));
+        } finally {
+            NeoForge.EVENT_BUS.unregister(modifier);
+            gauntlet.discard();
+            remnant.discard();
+            hydra.discard();
+            knight.discard();
+        }
+        for (String id : List.of("twilightforest:naga","twilightforest:minoshroom","twilightforest:knight_phantom",
+                "twilightforest:snow_queen","bosses_of_mass_destruction:gauntlet","bosses_of_mass_destruction:obsidilith","cataclysm:maledictus")) {
+            LivingEntity boss = BossBalanceTests.damageBoss(level,id);
+            LivingEntity control = BossBalanceTests.damageBoss(level,"minecraft:zombie");
+            try {
+                var holder = level.registryAccess().registryOrThrow(Registries.DAMAGE_TYPE)
+                    .getHolderOrThrow(ResourceKey.create(Registries.DAMAGE_TYPE,ResourceLocation.parse("minecraft:cactus")));
+                DamageSource cactus = new DamageSource(holder,boss,boss);
+                // Twilight also applies a held Knightmetal weapon's bonus to an attributed
+                // cactus source. Use an unmanaged attacker with the same weapon as a control.
+                control.setItemSlot(EquipmentSlot.MAINHAND,boss.getMainHandItem().copy());
+                DamageSource controlSource = new DamageSource(holder,control,control);
+                BossBalanceTests.resetDamagePlayer(victim);
+                double before = victim.getHealth();
+                victim.hurt(controlSource,controlSource.scalesWithDifficulty() ? 2F/1.5F : 2F);
+                double nativeHearts = (before - victim.getHealth()) / 2;
+                measureHit(victim,"unknown_boss_damage_passes_through_" + id,cactus,cactus.scalesWithDifficulty() ? 2F/1.5F : 2F,nativeHearts);
+            } finally { boss.discard(); control.discard(); }
+        }
+        rollbackCommands(level);
+        limitedHealthAttribute(level);
+    }
+
+    private static void limitedHealthAttribute(ServerLevel level) throws Exception {
+        LivingEntity boss = BossBalanceTests.damageBoss(level,"minecraft:warden");
+        try {
+            // Give only this fixture a vanilla-range health attribute. The registry and all
+            // other entities keep the pack's actual AttributeFix settings.
+            var narrow = new net.minecraft.world.entity.ai.attributes.RangedAttribute("fixture.max_health",500,1,1024);
+            var health = new net.minecraft.world.entity.ai.attributes.AttributeInstance(net.minecraft.core.Holder.direct(narrow),unused -> {});
+            Field field = net.minecraft.world.entity.ai.attributes.AttributeMap.class.getDeclaredField("attributes");
+            field.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var attributes = (Map<net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute>,
+                net.minecraft.world.entity.ai.attributes.AttributeInstance>)field.get(boss.getAttributes());
+            attributes.put(Attributes.MAX_HEALTH,health);
+            boss.setHealth(250);
+            Method apply = Class.forName("survival.balance.BossHealthBalance").getMethod("applyInitialProfile",LivingEntity.class);
+            apply.invoke(null,boss);
+            BossBalanceTests.result("limited_realized_maximum","minecraft:warden",1024,boss.getMaxHealth());
+            BossBalanceTests.result("limited_saved_target_is_reachable","minecraft:warden",1024,
+                boss.getPersistentData().getCompound("survival_boss_balance_health").getDouble("target_hp"));
+            apply.invoke(null,boss);
+            BossBalanceTests.result("limited_wounded_fraction_survives_second_join","minecraft:warden",512,boss.getHealth());
+        } finally { boss.discard(); }
+    }
+
+    private static void measureHit(BossBalanceTests.TestPlayer victim,String label,DamageSource source,float input,double expected) throws Exception {
+        BossBalanceTests.resetDamagePlayer(victim);
+        double before = victim.getHealth();
+        victim.hurt(source,input);
+        BossBalanceTests.result(label,"all",expected,(before - victim.getHealth()) / 2);
+    }
+
+    private static void rollbackCommands(ServerLevel level) throws Exception {
+        LivingEntity boss = BossBalanceTests.damageBoss(level,"minecraft:warden");
+        try {
+            if (!level.addFreshEntity(boss)) throw new IllegalStateException("Rollback fixture could not join");
+            var dispatch = level.getServer().getCommands().getDispatcher();
+            var console = level.getServer().createCommandSourceStack().withLevel(level).withSuppressedOutput();
+            String uuid = boss.getUUID().toString();
+            String attribute = "attribute " + uuid + " minecraft:generic.max_health ";
+            dispatch.execute(attribute + "modifier add bbtest:other 8 add_value",console);
+            dispatch.execute(attribute + "modifier add survival_tweaks:twilight_boss_health_3x 0.25 add_multiplied_total",console);
+            boss.setHealth(boss.getMaxHealth() * 0.25F);
+            float fraction = boss.getHealth() / boss.getMaxHealth();
+            dispatch.execute("data get entity " + uuid + " Health",console);
+            dispatch.execute(attribute + "get",console);
+            dispatch.execute(attribute + "modifier remove survival_boss_balance:health",console);
+            dispatch.execute(attribute + "modifier remove survival_tweaks:twilight_boss_health_3x",console);
+            dispatch.execute(attribute + "get",console);
+            dispatch.execute("data modify entity " + uuid + " Health set value " + Float.toString(boss.getMaxHealth() * fraction) + "f",console);
+            BossBalanceTests.result("rollback_unrelated_modifier_preserved","minecraft:warden",508,boss.getMaxHealth());
+            BossBalanceTests.result("rollback_health_fraction_preserved","minecraft:warden",127,boss.getHealth());
+        } finally { boss.discard(); }
     }
 
     private static void actualAttacks(ServerLevel level,BossBalanceTests.TestPlayer victim) {

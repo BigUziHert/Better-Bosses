@@ -75,7 +75,21 @@ final class BalanceExpectations {
         Map.entry("ender_dragon.fireball_cloud",1.25),
         Map.entry("warden.melee",8.0),
         Map.entry("warden.sonic_boom",5.5),
-        Map.entry("maledictus.anima",6.7950737127437675)
+        Map.entry("maledictus.anima",6.7950737127437675),
+        Map.entry("rise_dragon.claw",4.5), Map.entry("rise_dragon.bite",4.0),
+        Map.entry("rise_dragon.tail",6.0), Map.entry("rise_dragon.fireball",3.5),
+        Map.entry("rise_dragon.blast",5.0), Map.entry("rise_dragon.breath",0.75),
+        Map.entry("rise_knight.melee",4.0), Map.entry("rise_knight.heavy",6.0),
+        Map.entry("rise_knight.shockwave",3.0), Map.entry("rise_knight.soul_blast",2.0),
+        Map.entry("rise_knight.rift",1.25), Map.entry("rise_knight.ground_wave",2.5), Map.entry("rise_knight.repel",0.75),
+        Map.entry("rise_yeti.melee",4.0), Map.entry("rise_yeti.smash",6.0),
+        Map.entry("rise_yeti.ice_spike",2.5), Map.entry("rise_yeti.ice_cluster",4.5),
+        Map.entry("rise_yeti.ice_projectile",2.5), Map.entry("rise_yeti.frost",0.75),
+        Map.entry("rise_sandworm.contact",4.5), Map.entry("rise_sandworm.bite",6.0),
+        Map.entry("rise_sandworm.slam",7.0), Map.entry("rise_sandworm.poison_spit",2.5), Map.entry("rise_sandworm.sand_column",2.5),
+        Map.entry("rise_kraken.tentacle",5.0), Map.entry("rise_kraken.cannonball",3.0),
+        Map.entry("rise_kraken.crate",1.5), Map.entry("rise_kraken.blast",5.0),
+        Map.entry("rise_kraken.minion",1.5), Map.entry("rise_kraken.trident",2.5)
     );
     static double target(String key){Double value=TARGETS.get(key);if(value==null)throw new IllegalArgumentException(key);return value;}
     static double diamondHearts(double raw){double effective=Math.max(4,Math.min(20,20-raw/4));return raw*(1-effective/25)/2;}

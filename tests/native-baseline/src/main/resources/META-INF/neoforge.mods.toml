@@ -1,0 +1,20 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+[[mods]]
+modId="rise_native_probe"
+version="1.0.0"
+displayName="Rise Native Lifecycle Probe (TEST ONLY)"
+description='''Independent staged native lifecycle observations. Never install on a production server.'''
+[[dependencies.rise_native_probe]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+ordering="NONE"
+side="SERVER"
+[[dependencies.rise_native_probe]]
+modId="block_factorys_bosses"
+type="required"
+versionRange="[2.1.2,)"
+ordering="AFTER"
+side="SERVER"

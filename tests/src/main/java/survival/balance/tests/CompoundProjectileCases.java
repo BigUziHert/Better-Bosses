@@ -8,6 +8,9 @@ import java.util.Map;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -37,6 +40,7 @@ final class CompoundProjectileCases {
         ExhaustiveCapture.reset("");
         var victim=BossBalanceTests.damagePlayer(level);
         var bystander=BossBalanceTests.damagePlayer(level);
+        easyPartialBudget(level,victim);
         for(boolean netherite:List.of(false,true))for(String kind:List.of("ur_fireball","harb_missile","harb_homing")) {
             for(String scenario:List.of("direct_plus_splash","splash_only","raised_shield","active_iframes","clean_miss","native_reflection_attempt","two_victims","second_projectile"))
                 scenario(level,victim,bystander,kind,scenario,netherite);
@@ -121,6 +125,32 @@ final class CompoundProjectileCases {
         }catch(Throwable failure){BossBalanceTests.error("compound_"+name,id,failure);}
         finally{noIframeVictim=null;ExhaustiveCapture.end();player.clearFire();if(shot!=null)shot.discard();if(boss!=null)boss.discard();}
     }
+    private static void easyPartialBudget(ServerLevel level,BossBalanceTests.TestPlayer player) throws Exception {
+        Difficulty previous = level.getDifficulty();
+        LivingEntity boss = null;
+        Projectile shot = null;
+        try {
+            level.getServer().setDifficulty(Difficulty.EASY,true);
+            reset(player,false);
+            boss = BossBalanceTests.damageBoss(level,HARB);
+            shot = projectile(level,boss,player,"harb_missile");
+            // A native explosion with 8 normal raw HP is 12 on Hard and 5 on Easy.
+            // Subtract the preceding 2 local HP during cooldown: 3 accepted on Easy is 6 on Hard.
+            DamageSource blast = new DamageSource(level.registryAccess().registryOrThrow(Registries.DAMAGE_TYPE)
+                .getHolderOrThrow(DamageTypes.PLAYER_EXPLOSION),shot,boss);
+            player.invulnerableTime=20;
+            field(player,"lastHurt",2F);
+            double before = player.getHealth();
+            player.hurt(blast,8F);
+            BossBalanceTests.result("compound_easy_partial_native_loss",HARB,BalanceExpectations.diamondHearts(3),(before-player.getHealth())/2);
+            BossBalanceTests.result("compound_easy_partial_hard_reference_cost",HARB,BalanceExpectations.diamondHearts(6),spent(shot,player));
+        } finally {
+            level.getServer().setDifficulty(previous,true);
+            if (shot != null) shot.discard();
+            if (boss != null) boss.discard();
+        }
+    }
+
     private static void clearCooldown(BossBalanceTests.TestPlayer player)throws Exception{player.invulnerableTime=0;field(player,"lastHurt",0f);}
     /** Independently undo actual netherite+Protection mitigation for each accepted hit. */
     private static double referenceCost(List<ExhaustiveCapture.Hit> hits,boolean netherite) {

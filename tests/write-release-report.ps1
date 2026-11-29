@@ -5,20 +5,17 @@ param(
     [string]$Version,
     [string[]]$RequiredSuites=@('health','fixed_health','damage','actual_attacks','vanilla','boss_bars','exhaustive_twilight','exhaustive_bmd','exhaustive_cataclysm','armor_matrix','armor_effects','multiplayer_targets','config_migration','combined_projectiles','preinstall_verify_keep','installed_restart_verify'),
     [string]$FightSummary,
-    [string]$HelperProvenance
+    [string]$HelperProvenance,
+    [string]$SourceAudit
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 if(-not $Version){$Version=([regex]::Match((Get-Content -LiteralPath (Join-Path $repo 'gradle.properties') -Raw),'(?m)^mod_version=(.+)$')).Groups[1].Value.Trim()}
 if(-not $ProductionJar){$ProductionJar=Join-Path $repo "build/libs/survival-boss-balance-$Version.jar"}
-$suites=@(Get-ChildItem -LiteralPath $ResultsDirectory -File -Filter '*.json' | Sort-Object Name | ForEach-Object{
-    $data=Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
-    if($data -is [pscustomobject] -and $null -ne $data.phase -and $data.PSObject.Properties.Name -contains 'checks'){$data}
-})
-$missing=@($RequiredSuites | Where-Object {$_ -notin $suites.phase})
-if($missing.Count){throw "Missing required suites: $($missing -join ', ')"}
-$checks=@($suites | ForEach-Object {$_.checks})
-if(@($checks | Where-Object passed -NE $true).Count){throw 'Failed assertions remain; do not publish a passing report'}
+. (Join-Path $PSScriptRoot 'report-validation.ps1')
+$sourceComparison=Read-SurvivalSourceAudit -Path $SourceAudit
+$suites=@(Read-PassingSuites -Directory $ResultsDirectory -RequiredSuites $RequiredSuites)
+$checks=@($suites | ForEach-Object { $_.checks })
 $armor=Get-Content -LiteralPath (Join-Path $ResultsDirectory 'armor-matrix.json') -Raw | ConvertFrom-Json
 $effects=Get-Content -LiteralPath (Join-Path $ResultsDirectory 'armor-effects.json') -Raw | ConvertFrom-Json
 if($armor.errors -or $effects.errors){throw 'Armor measurement errors remain'}
@@ -31,7 +28,7 @@ $lines.Add("# Better Bosses $Version regression results");$lines.Add('')
 $lines.Add("**$($checks.Count) assertions passed, zero failures.** The isolated dedicated-server run includes $($armor.outfitCount) armor outfits, $($armor.measurementCount) attack/outfit/enchantment measurements and $($effects.measurementCount) additional set-effect/endurance measurements. The approved damage comparison covers $($comparison.Count) profiles.")
 $lines.Add('');$lines.Add('Damage is calibrated to **Hard difficulty and full unenchanted diamond**. The marked Ignis ultimate has a 9.5-heart ceiling; its other heavies cap at 8. Maledictio Anima retains its prior raw cap, measuring about 6.795 hearts in diamond and 6 in Protection IV netherite. Yeti falling ice keeps its approved 5.25-heart diamond ceiling. Ur-Ghast fireballs and Harbinger missiles have an 8-heart combined budget per projectile and victim. Native weaker hits can remain below these ceilings.')
 $lines.Add('');$lines.Add('The [production behavior-scope audit](behavior-scope.md) verifies that this release changes damage configuration and accounting without adding core AI, movement, phase, timing, projectile-trajectory or arena-rule changes. Existing health and bar support remains in place. Automated client strategies and isolated test-environment adjustments are test-only and excluded from the production mod.')
-$lines.Add('');$lines.Add('S:\Survival was used as a read-only source of mods/configs. Testing and builds used isolated copies; this process did not install the new mod into that folder. The [source and artifact audit](source-and-artifact-audit.md) records the fresh comparison of 871 files, independent source-server restart activity, and the exact production JAR provenance. Gameplay configuration values and mod JARs remain unchanged; the source audit distinguishes one generated timestamp-comment rewrite and 111 modification-time-only changes from task actions.')
+$lines.Add($sourceComparison.description)
 $lines.Add('');$lines.Add('## Automated checks');$lines.Add('')
 $lines.Add('| Suite | Assertions | Failures |');$lines.Add('|---|---:|---:|')
 foreach($suite in $suites){$lines.Add("| $($suite.phase) | $($suite.total) | $($suite.failed) |")}
@@ -86,5 +83,5 @@ if($HelperProvenance){
 $lines.Add('');$lines.Add('The test helper is test-only and must not be installed on the survival server. The release package contains the production mod, optional example config and reports; copied third-party mods remain in the isolated test environment.')
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 [IO.File]::WriteAllText((Join-Path $OutputDirectory "REGRESSION-$Version.md"),($lines -join "`n")+"`n",[Text.UTF8Encoding]::new($false))
-$manifest=[ordered]@{version=$Version;productionSha256=$productionHash;latestHelperSha256=$helperHash;executedControlledHelpers=$executedHelpers;assertions=$checks.Count;failed=0;approvedProfiles=$comparison.Count;armorOutfits=$armor.outfitCount;armorMeasurements=$armor.measurementCount;setEffectMeasurements=$effects.measurementCount;budgetExhaustionScenarios=$exhaustionChecks.Count;continuousEncounters=$fightCount;sourceReadOnly=$true;installedIntoSurvival=$false;damageReference='hard_plain_diamond'}
+$manifest=[ordered]@{version=$Version;productionSha256=$productionHash;latestHelperSha256=$helperHash;executedControlledHelpers=$executedHelpers;assertions=$checks.Count;failed=0;approvedProfiles=$comparison.Count;armorOutfits=$armor.outfitCount;armorMeasurements=$armor.measurementCount;setEffectMeasurements=$effects.measurementCount;budgetExhaustionScenarios=$exhaustionChecks.Count;continuousEncounters=$fightCount;sourceReadOnly=$sourceComparison.sourceReadOnly;installedIntoSurvival=$sourceComparison.installedIntoSurvival;sourceComparison=$sourceComparison;damageReference='hard_plain_diamond'}
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'test-run-manifest.json'),($manifest | ConvertTo-Json -Depth 8)+"`n",[Text.UTF8Encoding]::new($false))

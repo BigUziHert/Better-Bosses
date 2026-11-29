@@ -10,6 +10,13 @@ base {
     archivesName = 'survival-boss-balance'
 }
 
+tasks.named('processResources') {
+    inputs.property('modVersion', project.version)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(modVersion: project.version)
+    }
+}
+
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(21)
 }
@@ -32,6 +39,15 @@ neoForge {
         bossfight_clientpilot { sourceSet sourceSets.clientPlaytest }
     }
     runs {
+        bossesRiseCameraSmoke {
+            client()
+            gameDirectory = project.file('run-bossesrise-client-smoke')
+            sourceSet = sourceSets.clientPlaytest
+            loadedMods = [mods.survival_boss_balance, mods.bossfight_clientpilot]
+            systemProperty 'survival.bossBalance.bossesRiseCameraSmoke', 'true'
+            jvmArgument '-Xmx4G'
+            programArguments = ['--username', 'BossCameraSmoke', '--width', '960', '--height', '540']
+        }
         clientPlaytest {
             client()
             gameDirectory = project.file('run-client-playtest')

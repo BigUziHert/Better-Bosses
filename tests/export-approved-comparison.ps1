@@ -40,8 +40,9 @@ $rows=foreach($entry in $approved.damageTargets.PSObject.Properties){
         $measured=($native[0].hits | Measure-Object damageHp -Sum).Sum/2
         $measuredNetherite=($nativeNetherite[0].hits | Measure-Object damageHp -Sum).Sum/2
         $direct=if($key.StartsWith('ur_')){4.5}else{2.25}
-        $estimated=(Convert-Normal $direct)+(Convert-Normal ($target-$direct))
-        [pscustomobject][ordered]@{profile=$key;condition='native combined ceiling';approved_diamond_hearts=$target;measured_diamond_hearts=$measured;measured_netherite_protection4_hearts=$measuredNetherite;calculated_netherite_protection4_limit=$estimated;defense_rule='two separately mitigated normal hits';diamond_check=($measured -le $target+.005);netherite_check=($measuredNetherite -le 2.592+.005);attack=$attack}
+        $impact=[Math]::Min([double]$direct,$target)
+        $estimated=(Convert-Normal $impact)+(Convert-Normal ($target-$impact))
+        [pscustomobject][ordered]@{profile=$key;condition='native combined ceiling';approved_diamond_hearts=$target;measured_diamond_hearts=$measured;measured_netherite_protection4_hearts=$measuredNetherite;calculated_netherite_protection4_limit=$estimated;defense_rule='two separately mitigated normal hits';diamond_check=($measured -le $target+.005);netherite_check=($measuredNetherite -le $estimated+.005);attack=$attack}
         continue
     }
     $diamond=@($armor.measurements | Where-Object {$_.armor -eq 'minecraft:diamond' -and $_.protection -eq 0 -and $_.attack -eq $attack})
@@ -87,7 +88,7 @@ if($stress.Count){
     $lines.Add('');$lines.Add('## Explicit budget-exhaustion stress')
     $lines.Add('');$lines.Add("$($stressRows.Count) additional scenarios retained player health, equipment/durability and each projectile ledger while repeating native collision callbacks after clearing only hurt cooldown. They independently checked accepted damage against the eight-heart reference budget, verified final-hit truncation, then checked that another callback caused no material health loss or budget spend. The same held projectile object was deliberately reused after native discard; these are adversarial compatibility checks, not ordinary gameplay collisions.")
     $lines.Add('');$lines.Add('Half also simulate a compatibility mod removing immediate impact/splash invulnerability: a scoped test listener clears only the fixture victim cooldown when the native explosion starts. The native Ur-Ghast power4 callback then records accepted 4.5 + 3.5 = 8 diamond hearts, or 1.451684 + 1.139647 = 2.591331 hearts in Protection IV netherite. Harbinger missile and homing-missile variants also exhaust their own retained budgets across repeated callbacks. No damage source, ownership, player health or explosion calculation is replaced.')
-    $lines.Add('');$lines.Add('[All budget-exhaustion measurements](compound-budget-exhaustion.csv) preserve both armor profiles. Repeated callbacks can split the same reference budget across more than two accepted hits; their total netherite damage is therefore distinct from the two-component bound. The generic two-component bound is 2.592 hearts; Harbinger impact at most 2.25 gives the tighter bound 2.583413. Numeric-zero exhaustion allows at most 0.00001 HP/reference-heart rounding remainder.')
+    $lines.Add('');$lines.Add('[All budget-exhaustion measurements](compound-budget-exhaustion.csv) preserve both armor profiles. Repeated callbacks can split the same reference budget across more than two accepted hits. The comparison CSV gives the calculated two-component limit for each profile. Numeric-zero exhaustion allows at most 0.00001 HP/reference-heart rounding remainder.')
 }
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'approved-damage-comparison.md'),($lines -join "`n")+"`n",[Text.UTF8Encoding]::new($false))
 [pscustomobject]@{Profiles=$rows.Count;Failed=$failed.Count;Output=$OutputDirectory}

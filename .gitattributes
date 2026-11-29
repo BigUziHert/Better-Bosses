@@ -1,0 +1,4 @@
+# Keep packaged metadata byte-identical on Windows and Unix checkouts.
+src/main/resources/** text eol=crlf
+gradlew text eol=lf
+gradlew.bat text eol=crlf

@@ -27,7 +27,13 @@ $scenarios | Export-Csv -LiteralPath (Join-Path $OutputDirectory 'all-native-sce
 $gaps=@($scenarios | Where-Object Status -eq 'uncovered')
 $gaps | Export-Csv -LiteralPath (Join-Path $OutputDirectory 'coverage-gaps.csv') -NoTypeInformation -Encoding utf8
 $failures=@($checks | Where-Object passed -NE $true)
-$failures | Select-Object phase,test,entity,expected,actual,passed,error | Export-Csv -LiteralPath (Join-Path $OutputDirectory 'failed-assertions.csv') -NoTypeInformation -Encoding utf8
+$failurePath=Join-Path $OutputDirectory 'failed-assertions.csv'
+$failureColumns='phase','test','entity','expected','actual','passed','error'
+if ($failures.Count) {
+    $failures | Select-Object -Property $failureColumns | Export-Csv -LiteralPath $failurePath -NoTypeInformation -Encoding utf8
+} else {
+    Set-Content -LiteralPath $failurePath -Value ($failureColumns -join ',') -Encoding utf8
+}
 $config=Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 $bosses=@($config.healthTargets.PSObject.Properties.Name)
 $lines=[System.Collections.Generic.List[string]]::new()

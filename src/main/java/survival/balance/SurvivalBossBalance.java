@@ -1,6 +1,7 @@
 package survival.balance;
 
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.bus.api.EventPriority;
@@ -9,7 +10,7 @@ import net.neoforged.bus.api.EventPriority;
 public final class SurvivalBossBalance {
     public static final String MOD_ID = "survival_boss_balance";
 
-    public SurvivalBossBalance() {
+    public SurvivalBossBalance(ModContainer container) {
         BalanceSettings.load(FMLPaths.CONFIGDIR.get().resolve("survival-boss-balance.json"));
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, BossHealthBalance::onJoin);
         NeoForge.EVENT_BUS.addListener(BossHealthBalance::onNagaTick);
@@ -19,6 +20,7 @@ public final class SurvivalBossBalance {
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ProjectileDamageBudget::beforeDamage);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ProjectileDamageBudget::afterDamage);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, ProjectileDamageBudget::onExplosionStart);
-        BalanceSettings.LOG.info("Survival Boss Balance 1.2.0 loaded: 23 fixed-health bosses, plain-diamond attack reference, per-projectile combined budgets");
+        BalanceSettings.LOG.info("Survival Boss Balance {} loaded: {} fixed-health bosses",
+            container.getModInfo().getVersion(), BossHealthBalance.defaultProfiles().size());
     }
 }
