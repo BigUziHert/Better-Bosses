@@ -19,37 +19,76 @@ The build uses JDK 21 and NeoForge **21.1.264**. These are the boss mod versions
 
 | Source | Bosses covered |
 | --- | --- |
-| Minecraft 1.21.1 | Wither, Ender Dragon, Warden |
-| Twilight Forest 4.8.3345 | Naga, Lich, Minoshroom, Knight Phantom, Alpha Yeti, Hydra, Ur-Ghast, Snow Queen |
-| Bosses of Mass Destruction 1.3.3 | Night Lich, Nether Gauntlet, Void Blossom, Obsidilith |
-| Cataclysm 3.33 | Ignis, Maledictus, The Leviathan, Scylla, Ancient Remnant, The Harbinger, Ender Guardian, Netherite Monstrosity |
-| Bosses' Rise 2.1.2 | Infernal Dragon, Underworld Knight, Yeti, Sandworm, Kraken |
+| [Minecraft 1.21.1](#minecraft-1211) | Wither, Ender Dragon, Warden |
+| [Twilight Forest 4.8.3345](#twilight-forest-483345) | Naga, Lich, Minoshroom, Knight Phantom, Alpha Yeti, Hydra, Ur-Ghast, Snow Queen |
+| [Bosses of Mass Destruction 1.3.3](#bosses-of-mass-destruction-133) | Night Lich, Nether Gauntlet, Void Blossom, Obsidilith |
+| [Cataclysm 3.33](#cataclysm-333) | Ignis, Maledictus, The Leviathan, Scylla, Ancient Remnant, The Harbinger, Ender Guardian, Netherite Monstrosity |
+| [Bosses' Rise 2.1.2](#bosses-rise) | Infernal Dragon, Underworld Knight, Yeti, Sandworm, Kraken |
 
 Bosses' Rise is optional. When installed, its normal mod dependencies, including GeckoLib, are still required. [Tested Bosses' Rise build](https://www.curseforge.com/minecraft/mc-mods/bossesrise/files/8123167)
 
 ## Health and damage
 
-Damage settings use **hearts lost on Hard difficulty in full unenchanted diamond armor**. Attacks still use their native armor and enchantment bypass flags. Shields, armor, effects, difficulty and native hit cooldowns affect the final result. Separate hits, falls and status effects can add up during a fight.
+Damage settings use **hearts lost on Hard difficulty in full unenchanted diamond armor**. Attacks still use their native armor and enchantment bypass flags. Shields, armor, effects, difficulty and native hit cooldowns affect the final result. For attacks that scale with incoming damage, the table gives the target for an ordinary hit. “Up to” marks a ceiling. Separate hits, falls and status effects can add up during a fight.
 
-| Vanilla boss | Maximum HP | Default reference damage |
+### Minecraft 1.21.1
+
+| Boss | Maximum HP | Default reference damage (hearts) |
 | --- | ---: | --- |
-| Wither | 900 | Direct skull 2.5 hearts, skull explosion up to 2, spawn explosion up to 7 |
+| Wither | 900 | Direct skull 2.5, skull explosion up to 2, spawn explosion up to 7 |
 | Ender Dragon | 1,100 | Head or neck 6, wing 2, perched breath 0.75, fireball cloud 1.25 per application |
 | Warden | 1,300 | Melee 8, sonic boom 5.5 with native armor and enchantment bypass |
 
-Ur-Ghast fireball impact and explosion share an 8-heart reference budget per projectile per victim. Harbinger missiles use the same combined limit. A weak native blast can use only part of the budget. Ignis's marked ultimate caps at 9.5 reference hearts and other heavy hits cap at 8. Alpha Yeti falling ice caps at 5.25. Maledictio Anima keeps its previous raw cap, about 6.795 hearts through plain diamond or 6 through Protection IV netherite.
+The Wither's spawn-charge healing scales to its maximum health.
 
-The Wither's spawn-charge healing scales to its maximum health. The Naga uses one-tenth of its maximum health per segment. Knight Phantoms keep their group health bar, including when a Knight spawns alone. The Leviathan's native phase bar stays within its display range during the transition at half health.
+### Twilight Forest 4.8.3345
+
+| Boss | Maximum HP | Default reference damage (hearts) |
+| --- | ---: | --- |
+| Naga | 1,000 | Head 4.5, body 1.5 |
+| Lich | 650 | Bolt 3.75, bomb up to 6, melee 3.75 |
+| Minoshroom | 1,000 | Axe 3.5, slam 5.5 |
+| Knight Phantom | 180 per knight | Ordinary hit or thrown weapon 2, charge 3.5 |
+| Alpha Yeti | 1,100 | Stomp 4.5, falling ice up to 5.25, ice bomb up to 1.5 |
+| Hydra | 1,500 | Flame 0.75, bite 7, mortar up to 5.5 |
+| Ur-Ghast | 1,100 | Fireball 4.5, explosion up to 6, impact and explosion combined up to 8 per projectile per player, tantrum 0.75 |
+| Snow Queen | 1,200 | Contact 6, beam 0.75 |
+
+The Naga uses one-tenth of its maximum health per segment. Knight Phantoms share a group health bar, including when a knight spawns alone.
+
+### Bosses of Mass Destruction 1.3.3
+
+| Boss | Maximum HP | Default reference damage (hearts) |
+| --- | ---: | --- |
+| Night Lich | 1,300 | Missile 2.5, comet up to 6 |
+| Nether Gauntlet | 1,500 | Punch 4.5, laser 0.5, explosion up to 7 |
+| Void Blossom | 1,400 | Spikes 4.5, blade 4.5, spore 1.125 |
+| Obsidilith | 1,700 | Spikes 4, wave 2, burst 2, anvil explosion up to 7.5 |
+
+### Cataclysm 3.33
+
+| Boss | Maximum HP | Default reference damage (hearts) |
+| --- | ---: | --- |
+| Ignis | 1,100 | Sword 3.5, heavy hits up to 8, marked ultimate up to 9.5, fireball up to 4, flame pulse up to 0.75 |
+| Maledictus | 1,100 | Mace 3–5 as rage rises, heavy hits up to 8, arrow 1.5, Maledictio Anima capped at about 6.795 |
+| The Leviathan | 1,100 | Tail 4.5, bite 8, beam 0.5, orb 1.5 |
+| Scylla | 1,100 | Melee 4.5, lightning strike 7.5, lightning pulse 0.75 |
+| Ancient Remnant | 1,000 | Bite 4.5, charge 7, stomp 3 |
+| The Harbinger | 950 | Charge 6, missile 2.25, laser 0.75, explosion up to 6.75, missile and explosion combined up to 8 per projectile per player |
+| Ender Guardian | 850 | Punch 4, uppercut 6.5, rune 1 |
+| Netherite Monstrosity | 1,200 | Smash 4.5, heavy hits up to 7.5, flame jet 0.75 |
+
+The Leviathan's native phase bar stays within its display range during the transition at half health. Maledictio Anima keeps its previous raw damage cap, equivalent to 6 hearts through Protection IV netherite.
 
 ### Bosses' Rise
 
-| Boss | Maximum HP | Default reference damage |
+| Boss | Maximum HP | Default reference damage (hearts) |
 | --- | ---: | --- |
-| Infernal Dragon | 1,400 | Claw 4.5 hearts, bite 4, tail 6, fireball 3.5, breath 0.75 |
-| Underworld Knight | 1,100 per health pool | Melee 4, heavy 6, shockwave 3, rift 1.25 |
-| Yeti | 1,100 | Melee 4, smash 6, ice spike 2.5, frost 0.75 |
-| Sandworm | 1,200 | Full contact 4.5, bite up to 6, slam up to 7, spit 2.5 |
-| Kraken | 1,500 | Tentacle up to 5, cannonball 3, crate 1.5, minion 1.5 |
+| Infernal Dragon | 1,400 | Claw 4.5, bite 4, tail 6, fireball 3.5, blast up to 5, breath 0.75 |
+| Underworld Knight | 1,100 per health pool | Melee 4, heavy 6, shockwave 3, soul blast up to 2, rift 1.25, ground wave 2.5, repel up to 0.75 |
+| Yeti | 1,100 | Melee 4, smash 6, ice spike 2.5, ice cluster 4.5, ice projectile 2.5, frost 0.75 |
+| Sandworm | 1,200 | Full contact 4.5, bite up to 6, slam up to 7, poison spit 2.5, sand column 2.5 |
+| Kraken | 1,500 | Tentacle up to 5, cannonball 3, crate 1.5, blast up to 5, minion 1.5, trident 2.5 |
 
 The add-on skips intro and phase cinematic waits and keeps player control during death cameras. The Dragon still unlocks its phases, the Knight resurrects with its second health pool, the Yeti breaks out of its cage and enrages, the Sandworm emerges and completes its scripted death and loot sequence, and the Kraken progresses through its tentacle and body phases. A Kraken's regular tentacles derive their health from its effective maximum, giving them 125 HP each at the default. Pirate reinforcements retain their Kraken damage profile after saving or after their original Kraken disappears. Player-owned weapons keep their normal damage.
 
